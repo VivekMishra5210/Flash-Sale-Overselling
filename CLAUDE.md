@@ -12,7 +12,7 @@ run behind one interface so the same load test compares them. The owner builds i
 ## 2. Current status
 - **Current phase:** none started. Section 0 done; owner answered the open questions (2026-12-17) and `docs/plan.md` was updated with the answers.
 - **Completed phases:** none.
-- **Next step:** Claude presents the Phase 0 plan → owner approves → build Phase 0 on branch `phase-0-foundation`.
+- **Next step:** Phase 0 plan saved at `docs/phases/phase-0.md`. Owner moves the repo to WSL (`~/projects/flashguard`) and creates branch `phase-0-foundation` → owner approves → Claude builds Phase 0.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -88,7 +88,7 @@ Every strategy implements `expire_due()`; `expiry_worker` only calls it.
 - Errors: RFC 9457 `application/problem+json` with a stable `code`.
 - Idempotency keys are scoped per (tenant_id, customer_id, key); see plan 8.5 for the two modes.
 - structlog JSON logs with `request_id`, `tenant_id`, `sale_id` where available. No `print`.
-- Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `chore:`); one branch per phase (`phase-N-name`).
+- Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `chore:`); one branch per phase (`phase-N-name`), created by the owner.
 
 ## 9. Working agreements with the owner
 - The owner is building this to learn and to defend it in interviews: explain non-obvious decisions in plain
@@ -102,6 +102,7 @@ Every strategy implements `expire_due()`; `expiry_worker` only calls it.
 - Keep this file current: phase, completed phases, decisions, open questions.
 
 ## 10. Hard rules: never
+- Never run git commit, git push, or create/switch branches. The owner does all git operations. At the end of a phase, suggest a commit message and the list of files to commit.
 - Never write code for a phase that hasn't been approved, and never start the next phase without the owner's confirmation.
 - Never use SQLite, or fake/mock Postgres or Redis, in tests: always real Postgres + Redis. (Mocking the
   *payment provider* is expected: the `mock_payment` service and locally signed fake webhooks.)
