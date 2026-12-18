@@ -1,0 +1,62 @@
+# Local stack. Profiles: core (Phase 0); observability and bench arrive in later phases.
+#   make up   ->  docker compose --profile core up -d --build --wait
+# Ports are published on localhost so tests on the host (WSL) use the same services.
+
+name: flashguard
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    profiles: [core]
+    environment:
+      POSTGRES_USER: flashguard
+      POSTGRES_PASSWORD: flashguard  # dev-only credentials
+      POSTGRES_DB: flashguard
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flashguard -d flashguard"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    profiles: [core]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    profiles: [core]
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-dev}
+      # Inside the Compose network the services are reached by name, not localhost.
+      DATABASE_URL: postgresql+asyncpg://flashguard:flashguard@postgres:5432/flashguard
+      REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_JSON: ${LOG_JSON:-true}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # The slim image has no curl; use the Python stdlib. /readyz = DB and Redis reachable.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+volumes:
+  pgdata:

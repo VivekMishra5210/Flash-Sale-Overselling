@@ -1,6 +1,6 @@
 # Phase 0 — Foundation (plan)
 
-Status: **planned, not started.** Source: `docs/plan.md` §11 Phase 0. Rules: `CLAUDE.md`.
+Status: **built 2026-12-17; local checks pass; waiting for CI green after push.** Source: `docs/plan.md` §11 Phase 0. Rules: `CLAUDE.md`.
 
 Goal: an empty but production-shaped skeleton. `make up` starts Postgres, Redis and the API; `/readyz`
 returns 200 when both are reachable; CI is green. No domain tables, strategies or business endpoints

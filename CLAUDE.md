@@ -10,9 +10,10 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** none started. Section 0 done; owner answered the open questions (2026-12-17) and `docs/plan.md` was updated with the answers.
-- **Completed phases:** none.
-- **Next step:** Phase 0 plan saved at `docs/phases/phase-0.md`. Owner moves the repo to WSL (`~/projects/flashguard`) and creates branch `phase-0-foundation` → owner approves → Claude builds Phase 0.
+- **Current phase:** Phase 0 (Foundation), built 2026-12-17 on branch `phase-0-foundation`. Local checks pass
+  (`make up`, `/readyz` 200, `make lint typecheck test`: 15 tests). Waiting for: owner commit + push, CI green, owner review.
+- **Completed phases:** none (Phase 0 counts as complete once CI is green).
+- **Next step:** owner pushes `phase-0-foundation` and confirms CI is green → owner approves Phase 1 plan → Claude builds Phase 1.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -23,13 +24,13 @@ pytest + pytest-asyncio · ruff · mypy (strict on `app/`, `workers/`) · struct
 nginx · GitHub Actions · Docker Compose (profiles `core`, `observability`, `bench`).
 Dev: WSL2 + Docker Desktop (WSL backend), repo inside the WSL filesystem. Uvicorn always `--workers 1`; scale via replicas.
 
-## 4. Commands (Makefile targets: not created yet, arrive in Phase 0; run from WSL)
+## 4. Commands (run from WSL; `make help` lists them)
 | Task | Command |
 |---|---|
-| Start / stop / logs | `make up` · `make down` · `make logs` |
-| Migrate / seed | `make migrate` · `make seed` |
-| Tests | `make test` · `make test-concurrency` |
-| Lint / format / types | `make lint` · `make fmt` · `make typecheck` |
+| Start / stop / logs (real since Phase 0) | `make up` · `make down` · `make logs` |
+| Migrate (real) / seed (Phase 1+) | `make migrate` · `make seed` |
+| Tests (real; need `make up`) / concurrency (Phase 2+) | `make test` · `make test-concurrency` |
+| Lint / format / types (real) | `make lint` · `make fmt` · `make typecheck` |
 | Burst (S1-style oversell check) | `make burst` |
 | Benchmarks | `make bench` · `make bench-all` · `make report` (writes `docs/benchmarks.md`) |
 | Chaos | `make chaos` |
@@ -142,5 +143,11 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D15 (2026-12-18) `redis_lua` SOLD_OUT: Lua sets the Redis flag; `sales.status` catches up via `stream_persister`; reconciler fixes drift. `GET /v1/sales/{id}` status may briefly lag during a live sale. → ADR-0002
 - D16 (2026-12-18) Idempotency response is saved on the key row in the same tx as the state change, before commit. Final outcomes (2xx, business 4xx like `409 SOLD_OUT`) are stored and replayed; validation/422 reuse/409 in-progress/429/403/5xx are not (approved 2026-12-18). Checkout is safe to re-run: an existing order for the reservation (`orders.reservation_id` UNIQUE) and its provider order are reused, never recreated; a deterministic idempotency reference is passed to the provider where supported. → ADR-0003
 
+Phase 0 notes (small, reversible; no ADR):
+- Tests run on the host (WSL) against Compose's published ports (127.0.0.1:5432/6379/8000); CI uses service containers on the same ports.
+- Unhandled exceptions become the 500 problem+json inside `RequestContextMiddleware`, not a FastAPI `Exception` handler, so the 500 keeps `X-Request-ID`.
+- Problem `type` = `urn:flashguard:problem:<CODE>`. Ruff excludes `*.md` (ruff 0.17 would reformat code blocks in docs).
+- SQLAlchemy resolved to 2.1.x (2.0-style API unchanged); owner to confirm or ask for a `<2.1` pin.
+
 ## 12. Open questions
-None.
+- Keep SQLAlchemy 2.1.x, or pin to 2.0.x to match the stack table wording?

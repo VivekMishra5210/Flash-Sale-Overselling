@@ -1,0 +1,68 @@
+[project]
+name = "flashguard"
+version = "0.1.0"
+description = "Multi-tenant flash-sale backend that proves, with benchmarks, how to avoid overselling."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "fastapi>=0.168.2",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "redis>=8.2.1",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "structlog>=26.1.0",
+    "uvicorn>=0.58.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.8",
+]
+
+# Not an installable package: uv manages the venv, and pytest/alembic/uvicorn run from the repo root.
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+# *.md: ruff would otherwise reformat Python snippets inside docs (e.g. docs/plan.md).
+extend-exclude = ["graphify-out", "*.md"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "B",        # bugbear
+    "UP",       # pyupgrade
+    "SIM",      # simplify
+    "ASYNC",    # blocking calls inside async code
+    "RUF",      # ruff-specific
+    "T20",      # no print()
+    "DTZ",      # no naive datetimes (time is always UTC)
+]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["app", "migrations", "tests"]
+plugins = ["pydantic.mypy"]
+warn_unused_configs = true
+
+# Strict on application code (plan §14). Add "workers.*" when workers/ exists.
+[[tool.mypy.overrides]]
+module = ["app.*"]
+strict = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
