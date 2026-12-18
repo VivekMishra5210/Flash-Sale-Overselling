@@ -26,6 +26,10 @@ _VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 _HANDLER_NAME = "flashguard"
 
+# Polled every few seconds by Compose/orchestrators: successes are DEBUG so they do not bury real
+# traffic, failures are WARNING.
+_PROBE_PATHS = frozenset({"/healthz", "/readyz"})
+
 logger = structlog.stdlib.get_logger(__name__)
 
 
@@ -74,6 +78,12 @@ def configure_logging(level: str, json_logs: bool) -> None:
     access = logging.getLogger("uvicorn.access")
     access.handlers = []
     access.propagate = False
+
+
+def _request_log_level(path: str, status: int) -> int:
+    if path not in _PROBE_PATHS:
+        return logging.INFO
+    return logging.DEBUG if status < 400 else logging.WARNING
 
 
 class RequestContextMiddleware:
@@ -131,7 +141,8 @@ class RequestContextMiddleware:
             response = internal_error_response(instance=scope["path"])
             await response(scope, receive, send_with_request_id)
         finally:
-            logger.info(
+            logger.log(
+                _request_log_level(scope["path"], status_code),
                 "http_request",
                 method=scope["method"],
                 path=scope["path"],

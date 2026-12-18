@@ -14,17 +14,24 @@ from app.db.models import Base
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Keep existing loggers: tests run migrations inside the process that also runs the app.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Autogenerate compares the database against this metadata (every model imported in
 # app/db/models/__init__.py).
 target_metadata = Base.metadata
 
 
+def database_url() -> str:
+    # Callers using the Alembic API (the tests) can point at another database.
+    override: str | None = config.attributes.get("database_url")
+    return override or get_settings().database_url
+
+
 def run_migrations_offline() -> None:
     """Emit SQL to stdout instead of running it (`alembic upgrade head --sql`)."""
     context.configure(
-        url=get_settings().database_url,
+        url=database_url(),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -41,7 +48,7 @@ def do_run_migrations(connection: Connection) -> None:
 
 async def run_async_migrations() -> None:
     # NullPool: a one-shot command should not keep pooled connections around.
-    engine = create_async_engine(get_settings().database_url, poolclass=pool.NullPool)
+    engine = create_async_engine(database_url(), poolclass=pool.NullPool)
     async with engine.connect() as connection:
         await connection.run_sync(do_run_migrations)
     await engine.dispose()

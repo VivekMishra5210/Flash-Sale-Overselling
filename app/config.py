@@ -6,10 +6,11 @@ Every variable here is documented in `.env.example`.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+StrategyName = Literal["naive"]
 Environment = Literal["dev", "test", "ci", "prod"]
 
 
@@ -28,6 +29,22 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     log_level: LogLevel = "INFO"
     log_json: bool = True
+
+    # Upper bound on transactions running at once in one API container. Keep
+    # (replicas x this) below Postgres's max_connections (100 by default).
+    db_pool_size: int = Field(default=20, ge=1)
+
+    inventory_strategy: StrategyName = "naive"
+    # Demo only: pause between the naive strategy's check and its write.
+    naive_race_delay_ms: int = Field(default=0, ge=0, le=10_000)
+
+    # Unset or empty = the /admin routes do not exist.
+    admin_token: SecretStr | None = None
+
+    @field_validator("admin_token", mode="before")
+    @classmethod
+    def _empty_token_is_unset(cls, value: object) -> object:
+        return None if value == "" else value
 
     @field_validator("database_url")
     @classmethod

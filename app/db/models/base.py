@@ -5,6 +5,8 @@ Alembic cannot reliably find them later to drop or alter them. Setting it before
 migration means every constraint has a predictable name from day one.
 """
 
+from enum import StrEnum
+
 from sqlalchemy import MetaData
 from sqlalchemy.orm import DeclarativeBase
 
@@ -19,3 +21,9 @@ NAMING_CONVENTION = {
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+def one_of(column: str, values: type[StrEnum]) -> str:
+    """SQL for a CHECK restricting a text column to an enum's values. Text + CHECK rather than a
+    Postgres ENUM type: adding or removing a value is an ordinary constraint change."""
+    return f"{column} IN ({', '.join(repr(v.value) for v in values)})"

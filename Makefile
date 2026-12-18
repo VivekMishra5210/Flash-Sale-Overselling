@@ -1,7 +1,7 @@
-# Run from WSL at the repo root. Phase 0 targets only; more arrive with later phases.
+# Run from WSL at the repo root. More targets arrive with later phases.
 COMPOSE := docker compose --profile core
 
-.PHONY: help up down logs migrate test lint fmt typecheck
+.PHONY: help up down logs migrate seed burst test lint fmt typecheck
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -17,6 +17,12 @@ logs:  ## Follow logs of all services
 
 migrate:  ## Apply Alembic migrations to the database in DATABASE_URL
 	uv run alembic upgrade head
+
+seed:  ## Create the demo tenant, product and LIVE sale (needs `make migrate`; safe to re-run)
+	uv run python -m scripts.seed
+
+burst:  ## 2,000 simultaneous reserves against the demo sale (needs `make up migrate seed`)
+	uv run python -m benchmark.burst $(ARGS)
 
 test:  ## Run the test suite (needs `make up`: real Postgres + Redis)
 	uv run pytest

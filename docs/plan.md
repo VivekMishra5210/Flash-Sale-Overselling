@@ -89,7 +89,7 @@ Reference reading (owner has read these):
 | Web framework | FastAPI + Uvicorn |
 | Validation / settings | Pydantic v2, pydantic-settings |
 | Database | PostgreSQL 16 |
-| ORM / driver | SQLAlchemy 2.0 (async) + asyncpg |
+| ORM / driver | SQLAlchemy 2.x (async) + asyncpg |
 | Migrations | Alembic |
 | Cache / counters / queues | Redis 7 (`redis.asyncio`), Lua scripts, Redis Streams, sorted sets |
 | HTTP client | httpx (async) |
@@ -205,12 +205,21 @@ Common interface (`app/strategies/base.py`), roughly:
 class InventoryStrategy(Protocol):
     name: str
     async def warm(self, sale_id: UUID) -> None: ...            # prepare (e.g. load Redis)
-    async def reserve(self, sale_id: UUID, customer_id: str,
-                      quantity: int, reservation_id: UUID) -> ReserveResult: ...
-    async def release(self, reservation_id: UUID, reason: ReleaseReason) -> None: ...
-    async def commit_sale(self, reservation_id: UUID) -> None: ...  # held → sold
-    async def expire_due(self, now: datetime, limit: int) -> int: ...  # release expired holds, return count
+    async def reserve(self, session: AsyncSession, command: ReserveCommand) -> ReserveResult: ...
+    async def release(self, session: AsyncSession, reservation_id: UUID,
+                      reason: ReleaseReason) -> None: ...
+    async def commit_sale(self, session: AsyncSession, reservation_id: UUID) -> None: ...  # held → sold
+    async def expire_due(self, session: AsyncSession, now: datetime, limit: int) -> int: ...  # release expired holds, return count
 ```
+
+`ReserveCommand` carries sale_id, tenant_id, customer_id, quantity, reservation_id, expires_at and
+per_customer_limit.
+
+**The service owns the transaction** and passes its session to the strategy; a strategy never commits or
+rolls back. This lets the service put other rows (idempotency key, ledger, outbox) in the same transaction
+as the counter change. `local_lock` must hold its lock until after the commit, so it needs a hook around
+the transaction (Phase 2). Methods are added to the protocol in the phase that first uses them
+(`warm` and `reserve` in Phase 1). See ADR-0001.
 
 `ReserveResult` is one of: `Reserved`, `SoldOut`, `CustomerLimitReached`, `Conflict` (retryable).
 
@@ -507,6 +516,9 @@ Scope tiers: **Core = Phases 0–6** · **Stand-out = Phases 7–9** · **Stretc
 - Holds with `expires_at`, release endpoint, `strategy.expire_due()` for DB strategies (SKIP LOCKED batches),
   `expiry_worker`.
 - `inventory_ledger` written in the same transaction as every counter change; I5 check added.
+- Merchant endpoints (Section 9): `POST /v1/products`, `GET /v1/products/{id}`, `POST /v1/sales`,
+  `GET /v1/sales/{id}`, `GET /v1/sales/{id}/stats`, authenticated with `X-API-Key` (until then
+  `scripts/seed.py` creates products and sales).
 - Sale lifecycle + `sale_scheduler`, including SOLD_OUT ↔ LIVE in the reserve/release step and the
   10s / 60s creation rules.
 - **Done when:** integration tests cover reserve → expire → stock returns, and ledger replay matches counters.

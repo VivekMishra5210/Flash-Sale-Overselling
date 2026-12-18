@@ -1,0 +1,47 @@
+import uuid
+
+from pydantic import BaseModel, ConfigDict
+
+from app.services.invariants import CheckStatus
+
+
+class RuntimeConfig(BaseModel):
+    """Settings of the API process that answered. Benchmarks print these, because results mean
+    little without them, and the client cannot know the server's environment."""
+
+    strategy: str
+    db_pool_size: int
+    naive_race_delay_ms: int
+
+
+class SnapshotOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    total_units: int
+    per_customer_limit: int
+    available: int
+    held: int
+    sold: int
+    reservations: int
+    held_units: int
+    confirmed_units: int
+    customers_over_limit: int
+    promised_units: int
+    oversold_units: int
+
+
+class CheckOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    status: CheckStatus
+    detail: str
+
+
+class InvariantsResponse(BaseModel):
+    sale_id: uuid.UUID
+    ok: bool
+    snapshot: SnapshotOut
+    checks: list[CheckOut]
+    runtime: RuntimeConfig
