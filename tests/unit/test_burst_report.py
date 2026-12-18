@@ -1,0 +1,63 @@
+import uuid
+from collections import Counter
+
+from app.schemas.admin import InvariantsResponse, RuntimeConfig, SnapshotOut
+from benchmark.burst import format_report
+
+
+def render(outcomes: dict[str, int], *, delay_ms: int = 0, reservations: int = 150) -> list[str]:
+    after = InvariantsResponse(
+        sale_id=uuid.uuid4(),
+        ok=False,
+        snapshot=SnapshotOut(
+            total_units=100,
+            per_customer_limit=1,
+            available=0,
+            held=100,
+            sold=0,
+            reservations=reservations,
+            held_units=reservations,
+            confirmed_units=0,
+            customers_over_limit=0,
+            promised_units=reservations,
+            oversold_units=50,
+        ),
+        checks=[],
+        runtime=RuntimeConfig(strategy="naive", db_pool_size=7, naive_race_delay_ms=delay_ms),
+    )
+    report = format_report(200, Counter(outcomes), 1.5, after)
+    return [" ".join(line.split()) for line in report.splitlines()]
+
+
+def test_report_separates_conflicts_from_other_errors() -> None:
+    lines = render(
+        {
+            "201": 150,
+            "409 SOLD_OUT": 30,
+            "409 CUSTOMER_LIMIT_REACHED": 5,
+            "500 INTERNAL_ERROR": 10,
+            "no response: ConnectError": 5,
+        }
+    )
+    for expected in (
+        "units 100",
+        "requests sent 200",
+        "201 Created 150",
+        "409 SOLD_OUT 30",
+        "409 CUSTOMER_LIMIT_REACHED 5",
+        "other errors 15",
+        "500 INTERNAL_ERROR 10",
+        "no response: ConnectError 5",
+        "reservations created 150 (rows in Postgres)",
+        "oversold 50 units",
+        "DB_POOL_SIZE 7 (max concurrent transactions per container)",
+        "NAIVE_RACE_DELAY_MS off",
+    ):
+        assert expected in lines
+    assert not any("NOTE" in line for line in lines)
+
+
+def test_report_shows_delay_and_count_mismatch() -> None:
+    lines = render({"201": 149}, delay_ms=50)
+    assert "NAIVE_RACE_DELAY_MS ON (50 ms)" in lines
+    assert "NOTE: 149 clients got a 201 but 150 reservations exist." in lines

@@ -12,9 +12,13 @@ from sqlalchemy.ext.asyncio import (
 )
 
 
-def create_engine(database_url: str) -> AsyncEngine:
-    # Creating the engine does not connect; connections open on first use.
-    return create_async_engine(database_url)
+def create_engine(database_url: str, pool_size: int) -> AsyncEngine:
+    """Creating the engine does not connect; connections open on first use.
+
+    `max_overflow=0` makes `pool_size` the exact maximum, so it is the number of transactions one
+    API container can run at once. Further requests wait for a free connection (SQLAlchemy's
+    default 30s, then an error)."""
+    return create_async_engine(database_url, pool_size=pool_size, max_overflow=0)
 
 
 def create_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

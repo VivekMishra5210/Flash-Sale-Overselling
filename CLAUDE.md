@@ -10,15 +10,16 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 0 (Foundation), built 2026-12-17 on branch `phase-0-foundation`. Local checks pass
-  (`make up`, `/readyz` 200, `make lint typecheck test`: 15 tests). Waiting for: owner commit + push, CI green, owner review.
-- **Completed phases:** none (Phase 0 counts as complete once CI is green).
-- **Next step:** owner pushes `phase-0-foundation` and confirms CI is green → owner approves Phase 1 plan → Claude builds Phase 1.
+- **Current phase:** Phase 1 (Domain model + naive strategy), built 2026-12-18 on branch `phase-1-domain-naive`
+  (plan: `docs/phases/phase-1.md`). Local checks pass; `make burst` oversells with no delay.
+  Waiting for: owner commit + push, CI green, owner review.
+- **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
+- **Next step:** CI green on Phase 1 → owner confirms → Claude presents the Phase 2 plan.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
 Python 3.12 · uv (`pyproject.toml` + `uv.lock`) · FastAPI + Uvicorn · Pydantic v2 + pydantic-settings ·
-PostgreSQL 16 · SQLAlchemy 2.0 async + asyncpg · Alembic · Redis 7 (`redis.asyncio`, Lua, Streams, sorted sets) ·
+PostgreSQL 16 · SQLAlchemy 2.x async + asyncpg · Alembic · Redis 7 (`redis.asyncio`, Lua, Streams, sorted sets) ·
 httpx · PyJWT (HS256) · PaymentProvider: mock service + Razorpay test mode · Locust + asyncio/httpx burst script ·
 pytest + pytest-asyncio · ruff · mypy (strict on `app/`, `workers/`) · structlog · prometheus-client + Prometheus + Grafana ·
 nginx · GitHub Actions · Docker Compose (profiles `core`, `observability`, `bench`).
@@ -28,10 +29,11 @@ Dev: WSL2 + Docker Desktop (WSL backend), repo inside the WSL filesystem. Uvicor
 | Task | Command |
 |---|---|
 | Start / stop / logs (real since Phase 0) | `make up` · `make down` · `make logs` |
-| Migrate (real) / seed (Phase 1+) | `make migrate` · `make seed` |
+| Migrate / seed (real) | `make migrate` · `make seed` |
 | Tests (real; need `make up`) / concurrency (Phase 2+) | `make test` · `make test-concurrency` |
 | Lint / format / types (real) | `make lint` · `make fmt` · `make typecheck` |
-| Burst (S1-style oversell check) | `make burst` |
+| Burst (real; needs `make up migrate seed`; resets the demo sale) | `make burst` · `make burst ARGS="--requests 500"` |
+| Check a sale's invariants from Postgres (real) | `uv run python -m benchmark.invariant [SALE_ID]` |
 | Benchmarks | `make bench` · `make bench-all` · `make report` (writes `docs/benchmarks.md`) |
 | Chaos | `make chaos` |
 
@@ -118,8 +120,10 @@ Every strategy implements `expire_due()`; `expiry_worker` only calls it.
 - Never guess Razorpay header/event names: verify against the official docs.
 
 ## 11. Decisions log (ADRs in `docs/decisions/`)
-No ADR files written yet. Planned ADRs:
-- 0001: Strategy pattern for inventory (pluggable strategies behind one interface)
+Written:
+- 0001: Inventory strategies behind one interface; the service owns the transaction (`0001-inventory-strategy-pattern.md`)
+
+Planned:
 - 0002: `redis_lua`: Redis owns hold state during a live sale; AOF durability trade-off (with measured data)
 - 0003: Idempotency design (two modes, lease + takeover)
 - 0004: Late-payment handling
@@ -142,12 +146,34 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 
 - D15 (2026-12-18) `redis_lua` SOLD_OUT: Lua sets the Redis flag; `sales.status` catches up via `stream_persister`; reconciler fixes drift. `GET /v1/sales/{id}` status may briefly lag during a live sale. → ADR-0002
 - D16 (2026-12-18) Idempotency response is saved on the key row in the same tx as the state change, before commit. Final outcomes (2xx, business 4xx like `409 SOLD_OUT`) are stored and replayed; validation/422 reuse/409 in-progress/429/403/5xx are not (approved 2026-12-18). Checkout is safe to re-run: an existing order for the reservation (`orders.reservation_id` UNIQUE) and its provider order are reused, never recreated; a deterministic idempotency reference is passed to the provider where supported. → ADR-0003
+- D17 (2026-12-18) Keep SQLAlchemy 2.1.x (2.0-style API); the plan's stack table now says 2.x.
+- D18 (2026-12-18) The request log line for successful `/healthz` and `/readyz` is DEBUG, failures are WARNING; other paths stay INFO. Built in Phase 1.
+
+- D19 (2026-12-18) The service owns the transaction and passes the session to the strategy; `local_lock` needs a hook to hold its lock until after commit (Phase 2). The protocol grows as methods are first used. → ADR-0001
+- D20 (2026-12-18) Merchant product/sale endpoints are built in Phase 3; until then `scripts/seed.py` creates them.
+- D21 (2026-12-18) `naive` also checks the per-customer limit, with the same race.
+
+Phase 1 notes (small, reversible; no ADR):
+- I1/I2 compare the counters with the `reservations` rows: a lost update leaves an `inventory` row that still adds up. One implementation: `app/services/invariants.py`. Checks not built yet report `not_checked`.
+- `DB_POOL_SIZE` (default 20, no overflow) caps concurrent transactions per API container; the burst prints the server's value, because results depend on it.
+- Tests use their own databases (`flashguard_test`, `flashguard_test_migrations`), recreated each run.
+- `/admin` routes are mounted only when `ADMIN_TOKEN` is set.
 
 Phase 0 notes (small, reversible; no ADR):
 - Tests run on the host (WSL) against Compose's published ports (127.0.0.1:5432/6379/8000); CI uses service containers on the same ports.
 - Unhandled exceptions become the 500 problem+json inside `RequestContextMiddleware`, not a FastAPI `Exception` handler, so the 500 keeps `X-Request-ID`.
 - Problem `type` = `urn:flashguard:problem:<CODE>`. Ruff excludes `*.md` (ruff 0.17 would reformat code blocks in docs).
-- SQLAlchemy resolved to 2.1.x (2.0-style API unchanged); owner to confirm or ask for a `<2.1` pin.
 
 ## 12. Open questions
-- Keep SQLAlchemy 2.1.x, or pin to 2.0.x to match the stack table wording?
+- `/readyz` shares the API's connection pool, so it returns 503 while a burst keeps the pool full (seen in Phase 1). Keep ("saturated = not ready") or give the probe its own connection? Decide before Phase 8.
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+Rules:
+- When graphify-out/graph.json exists, use the graph before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. For a precise structural lookup, run a terse `file:line` command — `graphify def NAME`, `graphify callers NAME` / `graphify callees NAME` (add `--depth 3` for callers of callers), `graphify chain FROM TO`, `graphify importers FILE`, `graphify tests NAME`, or `graphify outline FILE`; `callers` already cross-checks with rg, so do not grep again to confirm. Use `graphify query "<question>"` for a broad question about how a feature spans files. Read raw files only for the lines these commands point to. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text, so the .md need not be opened. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.

@@ -1,15 +1,66 @@
 """Shared fixtures. Tests use REAL Postgres and Redis (never SQLite or fakes): locally the
 Compose stack's published ports (`make up`), in CI the workflow's service containers. Both match
-the defaults in app/config.py."""
+the defaults in app/config.py.
 
+Tests use their own database on that Postgres (`<name>_test`), created and migrated here, so they
+never touch seeded or benchmark data."""
+
+import asyncio
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
+from sqlalchemy import make_url, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import Settings
+from app.db.models import Inventory, Product, Sale, SaleStatus, Tenant
+from app.db.session import create_engine, create_sessionmaker
 from app.main import create_app
+
+ADMIN_TOKEN = "test-admin-token"
+
+
+def database_url_with_suffix(suffix: str) -> str:
+    url = make_url(Settings().database_url)
+    return url.set(database=f"{url.database}{suffix}").render_as_string(hide_password=False)
+
+
+def recreate_database(url: str) -> None:
+    """Drop and create the database in `url`. Refuses anything that is not a test database."""
+    name = make_url(url).database
+    assert name is not None and "_test" in name
+
+    async def run() -> None:
+        # CREATE/DROP DATABASE cannot run inside a transaction.
+        engine = create_async_engine(Settings().database_url, isolation_level="AUTOCOMMIT")
+        async with engine.connect() as conn:
+            await conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+            await conn.execute(text(f'CREATE DATABASE "{name}"'))
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
+def alembic_config(url: str) -> Config:
+    config = Config("alembic.ini")
+    config.attributes["database_url"] = url
+    return config
+
+
+@pytest.fixture(scope="session")
+def test_database_url() -> str:
+    url = database_url_with_suffix("_test")
+    recreate_database(url)
+    command.upgrade(alembic_config(url), "head")
+    return url
 
 
 @asynccontextmanager
@@ -27,8 +78,16 @@ ClientFactory = Callable[[Settings], AbstractAsyncContextManager[AsyncClient]]
 
 
 @pytest.fixture
-def settings() -> Settings:
-    return Settings(environment="test")
+def settings(test_database_url: str) -> Settings:
+    # Explicit values, so a developer's .env cannot change what the tests check.
+    return Settings(
+        environment="test",
+        database_url=test_database_url,
+        db_pool_size=20,
+        inventory_strategy="naive",
+        naive_race_delay_ms=0,
+        admin_token=SecretStr(ADMIN_TOKEN),
+    )
 
 
 @pytest.fixture
@@ -41,3 +100,64 @@ async def client(settings: Settings) -> AsyncIterator[AsyncClient]:
 def client_factory() -> ClientFactory:
     """For tests that need an app with different settings (e.g. a dead dependency)."""
     return _running_client
+
+
+@pytest.fixture
+async def sessionmaker(settings: Settings) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_engine(settings.database_url, pool_size=settings.db_pool_size)
+    yield create_sessionmaker(engine)
+    await engine.dispose()
+
+
+class SaleFactory(Protocol):
+    async def __call__(
+        self,
+        *,
+        units: int = ...,
+        per_customer_limit: int = ...,
+        status: SaleStatus = ...,
+        starts_in_s: int = ...,
+        ends_in_s: int = ...,
+    ) -> uuid.UUID: ...
+
+
+@pytest.fixture
+def make_sale(sessionmaker: async_sessionmaker[AsyncSession]) -> SaleFactory:
+    """Creates a sale with its own tenant and product, so tests never share rows."""
+
+    async def make(
+        *,
+        units: int = 10,
+        per_customer_limit: int = 1,
+        status: SaleStatus = SaleStatus.LIVE,
+        starts_in_s: int = -60,
+        ends_in_s: int = 3600,
+    ) -> uuid.UUID:
+        tenant_id, product_id, sale_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        now = datetime.now(UTC)
+        async with sessionmaker() as session, session.begin():
+            session.add(
+                Tenant(id=tenant_id, name="t", api_key_hash=tenant_id.hex, rate_limit_per_sec=100)
+            )
+            await session.flush()
+            session.add(
+                Product(id=product_id, tenant_id=tenant_id, sku="sku", name="p", price_paise=100)
+            )
+            await session.flush()
+            session.add(
+                Sale(
+                    id=sale_id,
+                    tenant_id=tenant_id,
+                    product_id=product_id,
+                    total_units=units,
+                    per_customer_limit=per_customer_limit,
+                    starts_at=now + timedelta(seconds=starts_in_s),
+                    ends_at=now + timedelta(seconds=ends_in_s),
+                    status=status,
+                )
+            )
+            await session.flush()
+            session.add(Inventory(sale_id=sale_id, tenant_id=tenant_id, available=units))
+        return sale_id
+
+    return make

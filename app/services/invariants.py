@@ -1,0 +1,160 @@
+"""The invariant checks (plan §5). The only implementation: the admin endpoint, the
+`benchmark/invariant.py` CLI, the burst and the tests all use it.
+
+The counters alone cannot reveal the naive bug: a lost update leaves a row that still adds up. So
+the counters are compared with the `reservations` rows, which record what buyers were promised.
+"""
+
+import uuid
+from dataclasses import dataclass
+from enum import StrEnum
+
+from sqlalchemy import ColumnElement, func, select, true
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import ACTIVE_STATUSES, Inventory, Reservation, ReservationStatus, Sale
+
+
+class CheckStatus(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    NOT_CHECKED = "not_checked"
+
+
+@dataclass(frozen=True, slots=True)
+class InvariantCheck:
+    id: str
+    name: str
+    status: CheckStatus
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class SaleSnapshot:
+    total_units: int
+    per_customer_limit: int
+    available: int
+    held: int
+    sold: int
+    # From the reservations table:
+    reservations: int  # rows of any status
+    held_units: int
+    confirmed_units: int
+    customers_over_limit: int
+
+    @property
+    def promised_units(self) -> int:
+        return self.held_units + self.confirmed_units
+
+    @property
+    def oversold_units(self) -> int:
+        return max(0, max(self.promised_units, self.sold) - self.total_units)
+
+
+@dataclass(frozen=True, slots=True)
+class InvariantReport:
+    sale_id: uuid.UUID
+    snapshot: SaleSnapshot
+    checks: list[InvariantCheck]
+
+    @property
+    def ok(self) -> bool:
+        """No check failed. Checks that are not implemented yet do not count as passing."""
+        return all(check.status is not CheckStatus.FAIL for check in self.checks)
+
+
+def evaluate(s: SaleSnapshot) -> list[InvariantCheck]:
+    def check(id_: str, name: str, passed: bool, detail: str) -> InvariantCheck:
+        return InvariantCheck(id_, name, CheckStatus.PASS if passed else CheckStatus.FAIL, detail)
+
+    def not_checked(id_: str, name: str, why: str) -> InvariantCheck:
+        return InvariantCheck(id_, name, CheckStatus.NOT_CHECKED, why)
+
+    row_sum = s.available + s.held + s.sold
+    return [
+        check(
+            "I1",
+            "No oversell",
+            s.oversold_units == 0,
+            f"{s.promised_units} units promised (held + confirmed reservations), "
+            f"{s.sold} sold, {s.total_units} exist; oversold by {s.oversold_units}",
+        ),
+        check(
+            "I2",
+            "Conservation",
+            row_sum == s.total_units and s.held == s.held_units and s.sold == s.confirmed_units,
+            f"counters {s.available} + {s.held} + {s.sold} = {row_sum} (total {s.total_units}); "
+            f"held {s.held} vs {s.held_units} in reservations, "
+            f"sold {s.sold} vs {s.confirmed_units} confirmed",
+        ),
+        check(
+            "I3",
+            "Non-negative",
+            min(s.available, s.held, s.sold) >= 0,
+            f"available {s.available}, held {s.held}, sold {s.sold}",
+        ),
+        not_checked("I4", "One-to-one", "orders and payments arrive in Phase 5"),
+        not_checked("I5", "Ledger matches state", "the ledger arrives in Phase 3"),
+        check(
+            "I6",
+            "Per-customer limit",
+            s.customers_over_limit == 0,
+            f"{s.customers_over_limit} customers above the limit of {s.per_customer_limit}",
+        ),
+        not_checked("I7", "Idempotency", "idempotency keys arrive in Phase 4"),
+    ]
+
+
+async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantReport | None:
+    """None if the sale (or its inventory row) does not exist."""
+    active = Reservation.status.in_(ACTIVE_STATUSES)
+    per_customer = (
+        select(func.sum(Reservation.quantity).label("units"))
+        .where(Reservation.sale_id == sale_id, active)
+        .group_by(Reservation.customer_id)
+        .subquery()
+    )
+
+    def units(status: ReservationStatus) -> ColumnElement[int]:
+        return func.coalesce(func.sum(Reservation.quantity).filter(Reservation.status == status), 0)
+
+    totals = (
+        select(
+            func.count().label("reservations"),
+            units(ReservationStatus.HELD).label("held_units"),
+            units(ReservationStatus.CONFIRMED).label("confirmed_units"),
+        )
+        .where(Reservation.sale_id == sale_id)
+        .subquery()
+    )
+    over_limit = (
+        select(func.count())
+        .select_from(per_customer)
+        .where(per_customer.c.units > Sale.per_customer_limit)
+        .correlate(Sale)
+        .scalar_subquery()
+    )
+    # One statement = one snapshot, so counters and reservations are read at the same instant even
+    # while buyers are active (READ COMMITTED takes a new snapshot for every statement).
+    statement = (
+        select(
+            Sale.total_units,
+            Sale.per_customer_limit,
+            Inventory.available,
+            Inventory.held,
+            Inventory.sold,
+            totals.c.reservations,
+            totals.c.held_units,
+            totals.c.confirmed_units,
+            over_limit.label("customers_over_limit"),
+        )
+        .join(Inventory, Inventory.sale_id == Sale.id)
+        .join(totals, true())
+        .where(Sale.id == sale_id)
+    )
+    async with session.begin():
+        row = (await session.execute(statement)).one_or_none()
+    if row is None:
+        return None
+    snapshot = SaleSnapshot(**row._mapping)
+    return InvariantReport(sale_id=sale_id, snapshot=snapshot, checks=evaluate(snapshot))
