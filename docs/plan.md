@@ -217,8 +217,8 @@ per_customer_limit.
 
 **The service owns the transaction** and passes its session to the strategy; a strategy never commits or
 rolls back. This lets the service put other rows (idempotency key, ledger, outbox) in the same transaction
-as the counter change. `local_lock` must hold its lock until after the commit, so it needs a hook around
-the transaction (Phase 2). Methods are added to the protocol in the phase that first uses them
+as the counter change. `local_lock` must hold its lock until after the commit, so the service
+enters `strategy.guard(sale_id)` around the transaction. Methods are added to the protocol in the phase that first uses them
 (`warm` and `reserve` in Phase 1). See ADR-0001.
 
 `ReserveResult` is one of: `Reserved`, `SoldOut`, `CustomerLimitReached`, `Conflict` (retryable).
@@ -379,7 +379,8 @@ manual E2E run.
 **Admin / ops** (header `X-Admin-Token`, dev/bench only):
 - `POST /admin/sales/{id}/reset`, `GET /admin/sales/{id}/invariants`, `POST /admin/reconcile`
 
-**Health / metrics:** `GET /healthz` (liveness), `GET /readyz` (DB + Redis reachable), `GET /metrics`
+**Health / metrics:** `GET /healthz` (liveness), `GET /readyz` (DB + Redis reachable; the DB check
+uses its own pool of 1, so a full request pool is not reported as Postgres being down), `GET /metrics`
 
 ---
 
@@ -563,7 +564,7 @@ Scope tiers: **Core = Phases 0–6** · **Stand-out = Phases 7–9** · **Stretc
 
 ### Phase 9 — Observability, full benchmarks, documentation
 - Metrics: request latency histograms, reservations by result, oversell gauge, lock wait / retry counts,
-  queue length, drift, worker lag. Grafana dashboard provisioned automatically.
+  queue length, drift, worker lag, DB pool saturation. Grafana dashboard provisioned automatically.
 - `run_all.py` + `report.py` generate `docs/benchmarks.md`.
 - CI job running a small burst test that fails the build on any invariant violation.
 - README (Section 13), `docs/architecture.md`, ADRs complete.

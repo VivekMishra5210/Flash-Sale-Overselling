@@ -1,7 +1,9 @@
+from typing import get_args
+
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings
+from app.config import Settings, StrategyName
 from app.strategies.factory import create_strategy
 
 
@@ -27,5 +29,6 @@ def test_unknown_strategy_is_rejected() -> None:
         Settings(inventory_strategy="nope")
 
 
-def test_factory_builds_the_configured_strategy() -> None:
-    assert create_strategy(Settings(inventory_strategy="naive")).name == "naive"
+@pytest.mark.parametrize("name", get_args(StrategyName))
+def test_factory_builds_the_configured_strategy(name: StrategyName) -> None:
+    assert create_strategy(Settings(inventory_strategy=name)).name == name

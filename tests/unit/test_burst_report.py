@@ -5,7 +5,16 @@ from app.schemas.admin import InvariantsResponse, RuntimeConfig, SnapshotOut
 from benchmark.burst import format_report
 
 
-def render(outcomes: dict[str, int], *, delay_ms: int = 0, reservations: int = 150) -> list[str]:
+def render(
+    outcomes: dict[str, int],
+    *,
+    delay_ms: int = 0,
+    reservations: int = 150,
+    strategy: str = "naive",
+    conflicts: tuple[int, int] | None = None,
+    retries: tuple[int, int] | None = None,
+) -> list[str]:
+    """`conflicts` and `retries` are the server's counters (before, after) the burst."""
     after = InvariantsResponse(
         sale_id=uuid.uuid4(),
         ok=False,
@@ -23,9 +32,25 @@ def render(outcomes: dict[str, int], *, delay_ms: int = 0, reservations: int = 1
             oversold_units=50,
         ),
         checks=[],
-        runtime=RuntimeConfig(strategy="naive", db_pool_size=7, naive_race_delay_ms=delay_ms),
+        runtime=RuntimeConfig(
+            strategy=strategy,
+            db_pool_size=7,
+            naive_race_delay_ms=delay_ms,
+            conflicts=conflicts[1] if conflicts else None,
+            retries=retries[1] if retries else None,
+        ),
     )
-    report = format_report(200, Counter(outcomes), 1.5, after)
+    before = after.model_copy(
+        update={
+            "runtime": after.runtime.model_copy(
+                update={
+                    "conflicts": conflicts[0] if conflicts else None,
+                    "retries": retries[0] if retries else None,
+                }
+            )
+        }
+    )
+    report = format_report(200, Counter(outcomes), 1.5, before, after)
     return [" ".join(line.split()) for line in report.splitlines()]
 
 
@@ -45,6 +70,9 @@ def test_report_separates_conflicts_from_other_errors() -> None:
         "201 Created 150",
         "409 SOLD_OUT 30",
         "409 CUSTOMER_LIMIT_REACHED 5",
+        "409 RESERVATION_CONFLICT 0",
+        "version conflicts n/a (this strategy never retries)",
+        "retries n/a (this strategy never retries)",
         "other errors 15",
         "500 INTERNAL_ERROR 10",
         "no response: ConnectError 5",
@@ -61,3 +89,14 @@ def test_report_shows_delay_and_count_mismatch() -> None:
     lines = render({"201": 149}, delay_ms=50)
     assert "NAIVE_RACE_DELAY_MS ON (50 ms)" in lines
     assert "NOTE: 149 clients got a 201 but 150 reservations exist." in lines
+
+
+def test_report_counts_only_this_bursts_retries() -> None:
+    lines = render(
+        {"201": 150, "409 RESERVATION_CONFLICT": 4},
+        strategy="optimistic",
+        conflicts=(100, 130),
+        retries=(90, 116),
+    )
+    for expected in ("409 RESERVATION_CONFLICT 4", "version conflicts 30", "retries 26"):
+        assert expected in lines

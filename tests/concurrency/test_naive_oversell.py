@@ -1,37 +1,11 @@
 """Evidence, not a failure: the naive strategy oversells when requests overlap, and only then."""
 
 import asyncio
-import uuid
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from app.core.errors import AppError
-from app.services.invariants import CheckStatus, InvariantReport, check_sale
-from app.services.reservations import create_reservation
+from app.services.invariants import CheckStatus
 from app.strategies.naive import NaiveStrategy
+from tests.concurrency.helpers import Sessions, attempt, report_for, statuses
 from tests.conftest import SaleFactory
-
-Sessions = async_sessionmaker[AsyncSession]
-
-
-async def attempt(
-    sessions: Sessions, strategy: NaiveStrategy, sale_id: uuid.UUID, customer_id: str
-) -> str:
-    async with sessions() as session:  # its own session and connection per buyer
-        try:
-            await create_reservation(
-                session, strategy, sale_id=sale_id, customer_id=customer_id, quantity=1
-            )
-        except AppError as exc:
-            return exc.code
-        return "RESERVED"
-
-
-async def report_for(sessions: Sessions, sale_id: uuid.UUID) -> InvariantReport:
-    async with sessions() as session:
-        report = await check_sale(session, sale_id)
-    assert report is not None
-    return report
 
 
 async def test_concurrent_requests_oversell(sessionmaker: Sessions, make_sale: SaleFactory) -> None:
@@ -47,10 +21,10 @@ async def test_concurrent_requests_oversell(sessionmaker: Sessions, make_sale: S
     assert report.snapshot.oversold_units == outcomes.count("RESERVED") - 1
     # The inventory row on its own looks perfectly healthy.
     assert (report.snapshot.available, report.snapshot.held) == (0, 1)
-    statuses = {check.id: check.status for check in report.checks}
-    assert statuses["I1"] is CheckStatus.FAIL
-    assert statuses["I2"] is CheckStatus.FAIL
-    assert statuses["I3"] is CheckStatus.PASS
+    result = statuses(report)
+    assert result["I1"] is CheckStatus.FAIL
+    assert result["I2"] is CheckStatus.FAIL
+    assert result["I3"] is CheckStatus.PASS
     assert not report.ok
 
 
@@ -63,7 +37,7 @@ async def test_concurrent_requests_break_customer_limit(
         *(attempt(sessionmaker, strategy, sale_id, "same-buyer") for _ in range(10))
     )
     report = await report_for(sessionmaker, sale_id)
-    assert {c.id: c.status for c in report.checks}["I6"] is CheckStatus.FAIL
+    assert statuses(report)["I6"] is CheckStatus.FAIL
 
 
 async def test_same_requests_one_at_a_time_do_not_oversell(

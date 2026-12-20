@@ -19,7 +19,7 @@ from app.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import RequestContextMiddleware, configure_logging
 from app.db.redis import create_redis
-from app.db.session import create_engine, create_sessionmaker
+from app.db.session import create_engine, create_health_engine, create_sessionmaker
 from app.strategies.factory import create_strategy
 
 logger = structlog.stdlib.get_logger(__name__)
@@ -34,10 +34,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Clients are created lazily (no connection yet), so the API starts even if Postgres or
         # Redis is down; /readyz reports that instead of the process crash-looping.
         engine = create_engine(settings.database_url, pool_size=settings.db_pool_size)
+        health_engine = create_health_engine(settings.database_url)
         redis = create_redis(settings.redis_url)
         app.state.resources = Resources(
             settings=settings,
             engine=engine,
+            health_engine=health_engine,
             sessionmaker=create_sessionmaker(engine),
             redis=redis,
             strategy=create_strategy(settings),
@@ -54,6 +56,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             await redis.aclose()
             await engine.dispose()
+            await health_engine.dispose()
             logger.info("shutdown")
 
     app = FastAPI(title="FlashGuard", version="0.1.0", lifespan=lifespan)

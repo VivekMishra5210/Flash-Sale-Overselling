@@ -1,6 +1,6 @@
 # Phase 1 — Domain model + naive strategy + proof of the bug (plan)
 
-Status: **built 2026-12-18; local checks pass; waiting for CI green after push.** Source: `docs/plan.md` §11 Phase 1. Rules: `CLAUDE.md`.
+Status: **complete; merged into `main` (PR #2), CI green (confirmed 2026-12-20).** Source: `docs/plan.md` §11 Phase 1. Rules: `CLAUDE.md`.
 
 Goal: reproduce the oversell bug on demand through the real API, and have a checker that names it.
 

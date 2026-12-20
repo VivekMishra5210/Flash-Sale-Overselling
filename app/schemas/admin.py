@@ -12,6 +12,9 @@ class RuntimeConfig(BaseModel):
     strategy: str
     db_pool_size: int
     naive_race_delay_ms: int
+    # Since the process started; None if the strategy never retries.
+    conflicts: int | None
+    retries: int | None
 
 
 class SnapshotOut(BaseModel):

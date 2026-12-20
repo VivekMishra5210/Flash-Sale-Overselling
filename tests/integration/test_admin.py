@@ -62,6 +62,12 @@ async def test_invariants_report_runtime_and_unchecked_items(
     custom = settings.model_copy(update={"db_pool_size": 3, "naive_race_delay_ms": 7})
     async with client_factory(custom) as client:
         body = (await client.get(f"/admin/sales/{sale_id}/invariants", headers=ADMIN)).json()
-    assert body["runtime"] == {"strategy": "naive", "db_pool_size": 3, "naive_race_delay_ms": 7}
+    assert body["runtime"] == {
+        "strategy": "naive",
+        "db_pool_size": 3,
+        "naive_race_delay_ms": 7,
+        "conflicts": None,
+        "retries": None,
+    }
     # Checks that do not exist yet must never be shown as passing.
     assert {c["id"] for c in body["checks"] if c["status"] == "not_checked"} == {"I4", "I5", "I7"}

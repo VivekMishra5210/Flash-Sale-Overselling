@@ -21,5 +21,12 @@ def create_engine(database_url: str, pool_size: int) -> AsyncEngine:
     return create_async_engine(database_url, pool_size=pool_size, max_overflow=0)
 
 
+def create_health_engine(database_url: str) -> AsyncEngine:
+    """One connection reserved for /readyz, so a full request pool does not look like Postgres being
+    down (D22). `pool_pre_ping` replaces a connection that died with a Postgres restart, instead of
+    reporting one false failure after Postgres is back."""
+    return create_async_engine(database_url, pool_size=1, max_overflow=0, pool_pre_ping=True)
+
+
 def create_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(engine, expire_on_commit=False)

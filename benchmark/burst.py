@@ -1,6 +1,7 @@
 """Burst: reset the sale, fire N reserve requests at once (one customer each), report the outcome.
 
     uv run python -m benchmark.burst [--requests 2000] [--url ...] [--sale-id ...]
+                                   [--expect-strategy NAME]
 
 Every number is counted from responses or read from the database afterwards. The server's strategy,
 pool size and race delay come from the server itself, not from this process's environment.
@@ -84,12 +85,26 @@ async def fire(url: str, sale_id: uuid.UUID, requests: int) -> tuple[Counter[str
         await asyncio.gather(*(client.aclose() for client in clients))
 
 
+def increase(before: int | None, after: int | None) -> str:
+    """Growth of a server-side counter during the burst."""
+    if before is None or after is None:
+        return "n/a (this strategy never retries)"
+    return str(after - before)
+
+
 def format_report(
-    requests: int, outcomes: Counter[str], elapsed_s: float, after: InvariantsResponse
+    requests: int,
+    outcomes: Counter[str],
+    elapsed_s: float,
+    before: InvariantsResponse,
+    after: InvariantsResponse,
 ) -> str:
     snapshot, runtime = after.snapshot, after.runtime
     created = outcomes["201"]
-    conflicts = {k: n for k, n in sorted(outcomes.items()) if k.startswith("409 ")}
+    # RESERVATION_CONFLICT is always listed: 0 is a result too.
+    conflicts = {"409 RESERVATION_CONFLICT": 0} | {
+        k: n for k, n in sorted(outcomes.items()) if k.startswith("409 ")
+    }
     others = {k: n for k, n in sorted(outcomes.items()) if k != "201" and k not in conflicts}
     delay = runtime.naive_race_delay_ms
     delay_text = f"ON ({delay} ms)" if delay else "off"
@@ -111,6 +126,8 @@ def format_report(
         *(row(key, count) for key, count in conflicts.items()),
         row("other errors", sum(others.values())),
         *(row(f"  {key}", count) for key, count in others.items()),
+        row("version conflicts", increase(before.runtime.conflicts, runtime.conflicts)),
+        row("retries", increase(before.runtime.retries, runtime.retries)),
         row("time for all responses", f"{elapsed_s:.2f} s (measured by the client)"),
         "",
         row("reservations created", f"{snapshot.reservations} (rows in Postgres)"),
@@ -131,6 +148,12 @@ def format_report(
     return "\n".join(lines)
 
 
+async def read_invariants(admin: httpx.AsyncClient, sale_id: uuid.UUID) -> InvariantsResponse:
+    response = await admin.get(f"/admin/sales/{sale_id}/invariants")
+    response.raise_for_status()
+    return InvariantsResponse.model_validate(response.json())
+
+
 async def run(args: argparse.Namespace) -> int:
     token = get_settings().admin_token
     admin_token = token.get_secret_value() if token else COMPOSE_ADMIN_TOKEN
@@ -148,11 +171,15 @@ async def run(args: argparse.Namespace) -> int:
                 f"could not reset the sale: {exc}\nRun `make up migrate seed` first.\n"
             )
             return 2
+        before = await read_invariants(admin, args.sale_id)
+        if args.expect_strategy not in (None, before.runtime.strategy):
+            sys.stderr.write(
+                f"the API runs {before.runtime.strategy!r}, not {args.expect_strategy!r}\n"
+            )
+            return 2
         outcomes, elapsed_s = await fire(args.url, args.sale_id, args.requests)
-        response = await admin.get(f"/admin/sales/{args.sale_id}/invariants")
-        response.raise_for_status()
-    after = InvariantsResponse.model_validate(response.json())
-    sys.stdout.write(format_report(args.requests, outcomes, elapsed_s, after) + "\n\n")
+        after = await read_invariants(admin, args.sale_id)
+    sys.stdout.write(format_report(args.requests, outcomes, elapsed_s, before, after) + "\n\n")
 
     oversold = after.snapshot.oversold_units > 0
     if after.runtime.strategy in EXPECTED_TO_OVERSELL:
@@ -168,6 +195,7 @@ def main() -> int:
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--sale-id", type=uuid.UUID, default=DEMO_SALE_ID)
     parser.add_argument("--requests", type=int, default=2000)
+    parser.add_argument("--expect-strategy", help="stop if the API runs a different strategy")
     args = parser.parse_args()
     raise_open_file_limit(args.requests + 256)
     return asyncio.run(run(args))

@@ -10,7 +10,7 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
-StrategyName = Literal["naive"]
+StrategyName = Literal["naive", "local_lock", "pessimistic", "atomic", "optimistic"]
 Environment = Literal["dev", "test", "ci", "prod"]
 
 
@@ -31,12 +31,16 @@ class Settings(BaseSettings):
     log_json: bool = True
 
     # Upper bound on transactions running at once in one API container. Keep
-    # (replicas x this) below Postgres's max_connections (100 by default).
+    # replicas x (this + 1 for the health checks) below Postgres's max_connections (100 by default).
     db_pool_size: int = Field(default=20, ge=1)
 
     inventory_strategy: StrategyName = "naive"
     # Demo only: pause between the naive strategy's check and its write.
     naive_race_delay_ms: int = Field(default=0, ge=0, le=10_000)
+    # Attempts per request before answering 409 RESERVATION_CONFLICT, and the longest pause after
+    # the first lost attempt (it doubles per loss, up to 100 ms).
+    optimistic_max_attempts: int = Field(default=10, ge=1, le=100)
+    optimistic_backoff_ms: int = Field(default=5, ge=0, le=100)
 
     # Unset or empty = the /admin routes do not exist.
     admin_token: SecretStr | None = None
