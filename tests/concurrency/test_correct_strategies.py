@@ -5,17 +5,12 @@ open while buyer B runs, so the result does not depend on lucky timing.
 """
 
 import asyncio
-from collections.abc import Callable
 
 import pytest
 from sqlalchemy import select
 
 from app.db.models import Inventory
-from app.strategies.atomic import AtomicStrategy
-from app.strategies.base import CustomerLimitReached, InventoryStrategy, Reserved, SoldOut
-from app.strategies.local_lock import LocalLockStrategy
-from app.strategies.optimistic import OptimisticStrategy
-from app.strategies.pessimistic import PessimisticStrategy
+from app.strategies.base import CustomerLimitReached, Reserved, SoldOut
 from tests.concurrency.helpers import (
     Sessions,
     attempt,
@@ -23,23 +18,8 @@ from tests.concurrency.helpers import (
     report_for,
     wait_until_blocked,
 )
+from tests.concurrency.strategies import ALL_CORRECT, DB_STRATEGIES, StrategyBuilder
 from tests.conftest import SaleFactory
-
-StrategyBuilder = Callable[[], InventoryStrategy]
-
-
-def optimistic() -> OptimisticStrategy:
-    return OptimisticStrategy(max_attempts=10, backoff_ms=5)
-
-
-DB_STRATEGIES = [
-    pytest.param(PessimisticStrategy, id="pessimistic"),
-    pytest.param(AtomicStrategy, id="atomic"),
-    pytest.param(optimistic, id="optimistic"),
-]
-# One instance = one process. The delay is one that makes the unlocked code oversell.
-ALL_CORRECT = [pytest.param(lambda: LocalLockStrategy(race_delay_ms=5), id="local_lock")]
-ALL_CORRECT += DB_STRATEGIES
 
 
 @pytest.mark.parametrize("build", ALL_CORRECT)

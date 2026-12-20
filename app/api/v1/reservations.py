@@ -20,3 +20,15 @@ async def create_reservation(
     return await reservations.create_reservation(
         session, strategy, sale_id=sale_id, customer_id=customer_id, quantity=body.quantity
     )
+
+
+@router.delete("/reservations/{reservation_id}", status_code=204)
+async def release_reservation(
+    reservation_id: uuid.UUID,
+    customer_id: CustomerIdDep,
+    session: SessionDep,
+    strategy: StrategyDep,
+) -> None:
+    await reservations.release_reservation(
+        session, strategy, reservation_id=reservation_id, customer_id=customer_id
+    )

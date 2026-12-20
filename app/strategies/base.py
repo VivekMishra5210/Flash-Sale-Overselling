@@ -4,7 +4,7 @@ The calling service owns the transaction: a strategy works on the session it is 
 commits or rolls back. That lets the service put other rows (idempotency key, ledger, outbox) in
 the same transaction as the counter change.
 
-`release`, `commit_sale` and `expire_due` join this protocol in the phases that first use them.
+`commit_sale` joins this protocol in Phase 5, which first uses it.
 """
 
 import uuid
@@ -81,4 +81,19 @@ class InventoryStrategy(Protocol):
         """Move units from available to held and insert the HELD reservation, or change nothing.
 
         "Change nothing" must hold even if the caller then commits."""
+        ...
+
+    async def release(self, session: AsyncSession, reservation_id: uuid.UUID) -> bool:
+        """Return the units of a live hold. False, changing nothing, if it is not live (any more).
+
+        The service must be inside `guard()` for the hold's sale."""
+        ...
+
+    async def sales_with_due_holds(self, session: AsyncSession) -> list[uuid.UUID]: ...
+
+    async def expire_due(self, session: AsyncSession, sale_id: uuid.UUID, limit: int) -> int:
+        """Return the units of up to `limit` overdue holds of one sale; return how many holds.
+
+        One sale per call, so the caller can isolate failures, and because Redis will keep its
+        holds per sale (Phase 6)."""
         ...

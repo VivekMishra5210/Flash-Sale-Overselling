@@ -206,10 +206,10 @@ class InventoryStrategy(Protocol):
     name: str
     async def warm(self, sale_id: UUID) -> None: ...            # prepare (e.g. load Redis)
     async def reserve(self, session: AsyncSession, command: ReserveCommand) -> ReserveResult: ...
-    async def release(self, session: AsyncSession, reservation_id: UUID,
-                      reason: ReleaseReason) -> None: ...
+    async def release(self, session: AsyncSession, reservation_id: UUID) -> bool: ...  # False if not live
     async def commit_sale(self, session: AsyncSession, reservation_id: UUID) -> None: ...  # held → sold
-    async def expire_due(self, session: AsyncSession, now: datetime, limit: int) -> int: ...  # release expired holds, return count
+    async def sales_with_due_holds(self, session: AsyncSession) -> list[UUID]: ...
+    async def expire_due(self, session: AsyncSession, sale_id: UUID, limit: int) -> int: ...  # one sale; returns count
 ```
 
 `ReserveCommand` carries sale_id, tenant_id, customer_id, quantity, reservation_id, expires_at and
@@ -226,7 +226,7 @@ enters `strategy.guard(sale_id)` around the transaction. Methods are added to th
 | Strategy | Mechanism | Expected result |
 |---|---|---|
 | `naive` | SELECT, check in Python, UPDATE. Optional `NAIVE_RACE_DELAY_MS` (demo only) widens the race window to make the bug reproducible | **Oversells** under concurrency |
-| `local_lock` | Python `asyncio.Lock` per sale inside the process (relies on Uvicorn `--workers 1`) | Correct with 1 replica, **oversells with 3 replicas** (proves in-process locks don't work in distributed systems) |
+| `local_lock` | Python `asyncio.Lock` per sale inside the process (relies on Uvicorn `--workers 1`) | Correct only while one process does all the writing. **Loses returned units to the expiry worker even with 1 replica** (a burst is too short to show it); **oversells with 3 replicas** (proves in-process locks don't work in distributed systems) |
 | `pessimistic` | `SELECT ... FOR UPDATE` on the inventory row | Correct; latency grows under contention |
 | `atomic` | Single `UPDATE inventory SET available = available - :q, held = held + :q WHERE sale_id = :id AND available >= :q RETURNING ...` | Correct; strong baseline |
 | `optimistic` | Read with `version`, `UPDATE ... WHERE version = :v`, bounded retries with jitter | Correct; throughput degrades under high contention (retry storms) |
@@ -260,7 +260,8 @@ Strategy is selected via `INVENTORY_STRATEGY` env var through `app/strategies/fa
 - `WARMING` → `LIVE` at `starts_at`.
 - `LIVE` → `SOLD_OUT` set by the reserve path in the same atomic step that takes the last unit;
   release/expiry flip it back to `LIVE` (see Section 7).
-- → `ENDED` at `ends_at`: stop accepting reservations, expire remaining holds.
+- → `ENDED` at `ends_at`: stop accepting reservations. Remaining holds expire by themselves, because
+  `expires_at` is never later than `ends_at`.
 
 ### 8.2 Buyer flow
 1. **Join queue** (if waiting room enabled): `POST /v1/sales/{id}/queue` → ticket + position.
@@ -278,9 +279,10 @@ Strategy is selected via `INVENTORY_STRATEGY` env var through `app/strategies/fa
 7. **Release / cancel**: `DELETE /v1/reservations/{id}`.
 
 ### 8.3 Hold expiry (`expiry_worker`)
-Periodically calls `strategy.expire_due(now, limit)`; each strategy releases its own expired holds
+A hold is expired once `expires_at <= now()` (database clock), wherever it is read; the worker only returns its stock.
+Periodically calls `strategy.expire_due(sale_id, limit)` for each sale with due holds; each strategy releases its own expired holds
 (ledger event EXPIRED), and multiple worker instances never process the same hold:
-- DB strategies: claim in batches with `SELECT ... FOR UPDATE SKIP LOCKED`
+- DB strategies: claim in batches with `SELECT ... FOR NO KEY UPDATE SKIP LOCKED`
   (`status = HELD AND expires_at < now()`).
 - `redis_lua`: read due entries from `sale:{id}:holds` (score ≤ now) and release each with `release.lua`,
   which is atomic and a no-op if the hold is already gone.

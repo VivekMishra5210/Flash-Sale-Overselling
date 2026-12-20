@@ -31,7 +31,8 @@ class Settings(BaseSettings):
     log_json: bool = True
 
     # Upper bound on transactions running at once in one API container. Keep
-    # replicas x (this + 1 for the health checks) below Postgres's max_connections (100 by default).
+    # replicas x (this + 1 for the health checks) + 1 per worker
+    # below Postgres's max_connections (100 by default).
     db_pool_size: int = Field(default=20, ge=1)
 
     inventory_strategy: StrategyName = "naive"
@@ -41,6 +42,11 @@ class Settings(BaseSettings):
     # the first lost attempt (it doubles per loss, up to 100 ms).
     optimistic_max_attempts: int = Field(default=10, ge=1, le=100)
     optimistic_backoff_ms: int = Field(default=5, ge=0, le=100)
+
+    # Workers: pause between ticks, and holds expired per transaction.
+    expiry_interval_ms: int = Field(default=1000, ge=10, le=60_000)
+    expiry_batch_size: int = Field(default=100, ge=1, le=1000)
+    scheduler_interval_ms: int = Field(default=1000, ge=10, le=60_000)
 
     # Unset or empty = the /admin routes do not exist.
     admin_token: SecretStr | None = None

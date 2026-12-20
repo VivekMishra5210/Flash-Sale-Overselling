@@ -4,6 +4,16 @@
 
 name: flashguard
 
+# Shared by the api and the workers, which must all run the same strategy.
+x-app-env: &app-env
+  ENVIRONMENT: ${ENVIRONMENT:-dev}
+  # Inside the Compose network the services are reached by name, not localhost.
+  DATABASE_URL: postgresql+asyncpg://flashguard:flashguard@postgres:5432/flashguard
+  REDIS_URL: redis://redis:6379/0
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_JSON: ${LOG_JSON:-true}
+  INVENTORY_STRATEGY: ${INVENTORY_STRATEGY:-naive}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -37,14 +47,8 @@ services:
     build: .
     profiles: [core]
     environment:
-      ENVIRONMENT: ${ENVIRONMENT:-dev}
-      # Inside the Compose network the services are reached by name, not localhost.
-      DATABASE_URL: postgresql+asyncpg://flashguard:flashguard@postgres:5432/flashguard
-      REDIS_URL: redis://redis:6379/0
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      LOG_JSON: ${LOG_JSON:-true}
+      <<: *app-env
       DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
-      INVENTORY_STRATEGY: ${INVENTORY_STRATEGY:-naive}
       NAIVE_RACE_DELAY_MS: ${NAIVE_RACE_DELAY_MS:-0}
       OPTIMISTIC_MAX_ATTEMPTS: ${OPTIMISTIC_MAX_ATTEMPTS:-10}
       OPTIMISTIC_BACKOFF_MS: ${OPTIMISTIC_BACKOFF_MS:-5}
@@ -64,6 +68,31 @@ services:
       timeout: 5s
       retries: 12
       start_period: 5s
+
+  # Workers: the same image with another command. They retry until the tables exist, so they can
+  # start before `make migrate`. More than one of each is safe (docker compose --scale).
+  expiry_worker:
+    build: .
+    command: ["python", "-m", "workers.expiry_worker"]
+    profiles: [core]
+    environment:
+      <<: *app-env
+      EXPIRY_INTERVAL_MS: ${EXPIRY_INTERVAL_MS:-1000}
+      EXPIRY_BATCH_SIZE: ${EXPIRY_BATCH_SIZE:-100}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  sale_scheduler:
+    build: .
+    command: ["python", "-m", "workers.sale_scheduler"]
+    profiles: [core]
+    environment:
+      <<: *app-env
+      SCHEDULER_INTERVAL_MS: ${SCHEDULER_INTERVAL_MS:-1000}
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   pgdata:

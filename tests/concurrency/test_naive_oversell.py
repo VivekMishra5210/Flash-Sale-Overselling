@@ -25,6 +25,7 @@ async def test_concurrent_requests_oversell(sessionmaker: Sessions, make_sale: S
     assert result["I1"] is CheckStatus.FAIL
     assert result["I2"] is CheckStatus.FAIL
     assert result["I3"] is CheckStatus.PASS
+    assert result["I5"] is CheckStatus.FAIL  # the ledger kept what the counters lost
     assert not report.ok
 
 

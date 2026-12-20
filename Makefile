@@ -9,7 +9,7 @@ REPEAT ?= 20
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
 
-up:  ## Build and start postgres, redis, api; wait until all are healthy
+up:  ## Build and start postgres, redis, api and workers; wait until healthy
 	$(COMPOSE) up -d --build --wait
 
 down:  ## Stop the stack (data volume kept)
@@ -24,9 +24,9 @@ migrate:  ## Apply Alembic migrations to the database in DATABASE_URL
 seed:  ## Create the demo tenant, product and LIVE sale (needs `make migrate`; safe to re-run)
 	uv run python -m scripts.seed
 
-# With STRATEGY, the api container is first rebuilt and restarted with it, and keeps running it.
+# With STRATEGY, the api and workers are first rebuilt and restarted with it, and keep running it.
 burst:  ## 2,000 simultaneous reserves on the demo sale; STRATEGY=atomic picks one (needs `make up migrate seed`)
-	$(if $(STRATEGY),INVENTORY_STRATEGY=$(STRATEGY) $(COMPOSE) up -d --build --wait api)
+	$(if $(STRATEGY),INVENTORY_STRATEGY=$(STRATEGY) $(COMPOSE) up -d --build --wait)
 	uv run python -m benchmark.burst $(if $(STRATEGY),--expect-strategy $(STRATEGY)) $(ARGS)
 
 test:  ## Run the test suite (needs `make up`: real Postgres + Redis)

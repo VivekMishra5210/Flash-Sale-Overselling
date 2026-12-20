@@ -22,5 +22,5 @@ class Inventory(Base):
     available: Mapped[int]
     held: Mapped[int] = mapped_column(server_default=text("0"))
     sold: Mapped[int] = mapped_column(server_default=text("0"))
-    # Used by the optimistic strategy (Phase 2).
+    # Checked by the optimistic strategy; incremented by its reserve and by every returned hold.
     version: Mapped[int] = mapped_column(server_default=text("0"))

@@ -3,21 +3,26 @@
 Safe to re-run: existing rows and stock are kept (use the admin reset or `make burst` to restore
 stock); only the sale's time window is refreshed. IDs are fixed so other tools can find them.
 
-    uv run python -m scripts.seed
+    uv run python -m scripts.seed [--rotate-key]
+
+The API key is stored only as a hash and printed once. If it is lost, --rotate-key replaces it.
 """
 
+import argparse
 import asyncio
 import secrets
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.config import get_settings
 from app.core.security import hash_api_key
-from app.db.models import Inventory, Product, Sale, SaleStatus, Tenant
+from app.db.models import Product, Sale, SaleStatus, Tenant
 from app.db.session import create_engine, create_sessionmaker
+from app.services.ledger import create_inventory
 
 DEMO_TENANT_ID = uuid.UUID("6f0f4c1e-2f6b-4d0a-9c53-0d7c1b1f0a01")
 DEMO_PRODUCT_ID = uuid.UUID("a3b1c9d2-7e45-4f18-8b6a-5c2d9e7f0b02")
@@ -25,7 +30,7 @@ DEMO_SALE_ID = uuid.UUID("c4d2e8f3-1a56-4b29-9d7c-8e3f0a1b2c03")
 DEMO_UNITS = 100
 
 
-async def seed() -> None:
+async def seed(rotate_key: bool) -> None:
     api_key = f"fg_{secrets.token_urlsafe(32)}"
     now = datetime.now(UTC)
     window = {"starts_at": now - timedelta(minutes=1), "ends_at": now + timedelta(days=365)}
@@ -44,6 +49,12 @@ async def seed() -> None:
                 .on_conflict_do_nothing(index_elements=[Tenant.id])
                 .returning(Tenant.id)
             )
+            if new_tenant is None and rotate_key:
+                await session.execute(
+                    update(Tenant)
+                    .where(Tenant.id == DEMO_TENANT_ID)
+                    .values(api_key_hash=hash_api_key(api_key))
+                )
             await session.execute(
                 insert(Product)
                 .values(
@@ -68,20 +79,22 @@ async def seed() -> None:
                 )
                 .on_conflict_do_update(index_elements=[Sale.id], set_=window)
             )
-            await session.execute(
-                insert(Inventory)
-                .values(sale_id=DEMO_SALE_ID, tenant_id=DEMO_TENANT_ID, available=DEMO_UNITS)
-                .on_conflict_do_nothing(index_elements=[Inventory.sale_id])
+            await create_inventory(
+                session, sale_id=DEMO_SALE_ID, tenant_id=DEMO_TENANT_ID, units=DEMO_UNITS
             )
     finally:
         await engine.dispose()
 
     sys.stdout.write(f"sale     {DEMO_SALE_ID} ({DEMO_UNITS} units, LIVE)\n")
-    if new_tenant is not None:
+    if new_tenant is not None or rotate_key:
         sys.stdout.write(f"api key  {api_key}  (shown once; only its hash is stored)\n")
     else:
-        sys.stdout.write("tenant already existed; API key unchanged\n")
+        sys.stdout.write(
+            "tenant already existed; API key unchanged (--rotate-key makes a new one)\n"
+        )
 
 
 if __name__ == "__main__":
-    asyncio.run(seed())
+    parser = argparse.ArgumentParser(description="Create the demo tenant, product and sale.")
+    parser.add_argument("--rotate-key", action="store_true", help="replace the demo API key")
+    asyncio.run(seed(parser.parse_args().rotate_key))

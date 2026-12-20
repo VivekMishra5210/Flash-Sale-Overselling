@@ -11,8 +11,16 @@ from enum import StrEnum
 
 from sqlalchemy import ColumnElement, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
-from app.db.models import ACTIVE_STATUSES, Inventory, Reservation, ReservationStatus, Sale
+from app.db.models import (
+    Inventory,
+    InventoryLedger,
+    Reservation,
+    ReservationStatus,
+    Sale,
+    counts_towards_limit,
+)
 
 
 class CheckStatus(StrEnum):
@@ -40,7 +48,11 @@ class SaleSnapshot:
     reservations: int  # rows of any status
     held_units: int
     confirmed_units: int
-    customers_over_limit: int
+    customers_over_limit: int  # overdue holds do not count
+    # Sums of the sale's inventory_ledger deltas:
+    ledger_available: int
+    ledger_held: int
+    ledger_sold: int
 
     @property
     def promised_units(self) -> int:
@@ -94,7 +106,13 @@ def evaluate(s: SaleSnapshot) -> list[InvariantCheck]:
             f"available {s.available}, held {s.held}, sold {s.sold}",
         ),
         not_checked("I4", "One-to-one", "orders and payments arrive in Phase 5"),
-        not_checked("I5", "Ledger matches state", "the ledger arrives in Phase 3"),
+        check(
+            "I5",
+            "Ledger matches state",
+            (s.ledger_available, s.ledger_held, s.ledger_sold) == (s.available, s.held, s.sold),
+            f"ledger replay gives available {s.ledger_available}, held {s.ledger_held}, "
+            f"sold {s.ledger_sold}",
+        ),
         check(
             "I6",
             "Per-customer limit",
@@ -107,10 +125,9 @@ def evaluate(s: SaleSnapshot) -> list[InvariantCheck]:
 
 async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantReport | None:
     """None if the sale (or its inventory row) does not exist."""
-    active = Reservation.status.in_(ACTIVE_STATUSES)
     per_customer = (
         select(func.sum(Reservation.quantity).label("units"))
-        .where(Reservation.sale_id == sale_id, active)
+        .where(Reservation.sale_id == sale_id, counts_towards_limit())
         .group_by(Reservation.customer_id)
         .subquery()
     )
@@ -125,6 +142,19 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
             units(ReservationStatus.CONFIRMED).label("confirmed_units"),
         )
         .where(Reservation.sale_id == sale_id)
+        .subquery()
+    )
+
+    def replayed(delta: InstrumentedAttribute[int]) -> ColumnElement[int]:
+        return func.coalesce(func.sum(delta), 0)
+
+    ledger = (
+        select(
+            replayed(InventoryLedger.delta_available).label("ledger_available"),
+            replayed(InventoryLedger.delta_held).label("ledger_held"),
+            replayed(InventoryLedger.delta_sold).label("ledger_sold"),
+        )
+        .where(InventoryLedger.sale_id == sale_id)
         .subquery()
     )
     over_limit = (
@@ -147,9 +177,13 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
             totals.c.held_units,
             totals.c.confirmed_units,
             over_limit.label("customers_over_limit"),
+            ledger.c.ledger_available,
+            ledger.c.ledger_held,
+            ledger.c.ledger_sold,
         )
         .join(Inventory, Inventory.sale_id == Sale.id)
         .join(totals, true())
+        .join(ledger, true())
         .where(Sale.id == sale_id)
     )
     async with session.begin():

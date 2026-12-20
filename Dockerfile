@@ -30,6 +30,7 @@ COPY --from=builder /app/.venv /app/.venv
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
+COPY workers ./workers
 
 USER app
 EXPOSE 8000
