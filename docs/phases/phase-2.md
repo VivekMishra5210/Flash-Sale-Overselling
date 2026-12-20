@@ -1,6 +1,6 @@
 # Phase 2 — Correct DB strategies + concurrency test suite (plan)
 
-Status: **approved and built 2026-12-20; local checks pass; waiting for CI green after push.** Source: `docs/plan.md` §7 and §11 Phase 2. Rules: `CLAUDE.md`.
+Status: **complete; merged into `main` (PR #3), CI green (confirmed 2026-12-20).** Source: `docs/plan.md` §7 and §11 Phase 2. Rules: `CLAUDE.md`.
 
 Goal: four strategies that do not oversell on one API replica, and a test suite that proves it repeatedly.
 

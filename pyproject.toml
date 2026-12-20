@@ -50,13 +50,13 @@ select = [
 
 [tool.mypy]
 python_version = "3.12"
-files = ["app", "benchmark", "migrations", "scripts", "tests"]
+files = ["app", "benchmark", "migrations", "scripts", "tests", "workers"]
 plugins = ["pydantic.mypy"]
 warn_unused_configs = true
 
-# Strict on application code (plan §14). Add "workers.*" when workers/ exists.
+# Strict on application code (plan §14).
 [[tool.mypy.overrides]]
-module = ["app.*"]
+module = ["app.*", "workers.*"]
 strict = true
 
 [tool.pytest.ini_options]

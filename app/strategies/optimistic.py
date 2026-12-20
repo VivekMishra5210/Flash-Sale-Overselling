@@ -23,13 +23,13 @@ from app.strategies.base import (
     Conflict,
     ContentionStats,
     CustomerLimitReached,
-    InventoryStrategy,
     ReserveCommand,
     Reserved,
     ReserveResult,
     SoldOut,
 )
-from app.strategies.queries import customer_units, insert_hold
+from app.strategies.postgres import PostgresStrategy
+from app.strategies.queries import customer_units, record_hold
 
 MAX_BACKOFF_MS = 100
 
@@ -40,7 +40,7 @@ def backoff_s(lost_attempts: int, base_ms: int) -> float:
     return random.uniform(0, ceiling_ms) / 1000
 
 
-class OptimisticStrategy(InventoryStrategy):
+class OptimisticStrategy(PostgresStrategy):
     name = "optimistic"
 
     def __init__(
@@ -87,7 +87,7 @@ class OptimisticStrategy(InventoryStrategy):
             )
             if won is not None:
                 await savepoint.commit()
-                await insert_hold(session, command)
+                await record_hold(session, command, row.available - command.quantity)
                 return Reserved()
 
             await savepoint.rollback()  # releases the row lock; must come before the pause

@@ -14,7 +14,9 @@ from fastapi import FastAPI
 from app.api.admin import router as admin_router
 from app.api.deps import Resources
 from app.api.health import router as health_router
+from app.api.v1.products import router as products_router
 from app.api.v1.reservations import router as reservations_router
+from app.api.v1.sales import router as sales_router
 from app.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import RequestContextMiddleware, configure_logging
@@ -63,6 +65,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     app.add_middleware(RequestContextMiddleware)
     app.include_router(health_router)
+    app.include_router(products_router)
+    app.include_router(sales_router)
     app.include_router(reservations_router)
     if settings.admin_token is not None:
         app.include_router(admin_router)

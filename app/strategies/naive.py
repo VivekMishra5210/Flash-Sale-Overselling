@@ -20,16 +20,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Inventory
 from app.strategies.base import (
     CustomerLimitReached,
-    InventoryStrategy,
     ReserveCommand,
     Reserved,
     ReserveResult,
     SoldOut,
 )
-from app.strategies.queries import customer_units, insert_hold
+from app.strategies.postgres import UnsafeCountersStrategy
+from app.strategies.queries import customer_units, record_hold
 
 
-class NaiveStrategy(InventoryStrategy):
+class NaiveStrategy(UnsafeCountersStrategy):
     name = "naive"
 
     def __init__(self, race_delay_ms: int = 0) -> None:
@@ -64,5 +64,5 @@ class NaiveStrategy(InventoryStrategy):
                 held=row.held + command.quantity,
             )
         )
-        await insert_hold(session, command)
+        await record_hold(session, command, row.available - command.quantity)
         return Reserved()

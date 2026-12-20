@@ -21,9 +21,10 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import Settings
-from app.db.models import Inventory, Product, Sale, SaleStatus, Tenant
+from app.db.models import Product, Sale, SaleStatus, Tenant
 from app.db.session import create_engine, create_sessionmaker
 from app.main import create_app
+from app.services.ledger import create_inventory
 
 ADMIN_TOKEN = "test-admin-token"
 
@@ -157,7 +158,7 @@ def make_sale(sessionmaker: async_sessionmaker[AsyncSession]) -> SaleFactory:
                 )
             )
             await session.flush()
-            session.add(Inventory(sale_id=sale_id, tenant_id=tenant_id, available=units))
+            await create_inventory(session, sale_id=sale_id, tenant_id=tenant_id, units=units)
         return sale_id
 
     return make

@@ -1,17 +1,21 @@
 """FastAPI dependencies. Process-wide resources are created in the app lifespan
 (`app/main.py`) and read from `app.state` here."""
 
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Annotated
 
+import structlog
 from fastapi import Depends, Header, Request
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.core.errors import AppError
-from app.core.security import tokens_match
+from app.core.security import hash_api_key, tokens_match
+from app.db.models import Tenant
 from app.strategies.base import InventoryStrategy
 
 
@@ -66,6 +70,25 @@ def require_admin(
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 RedisDep = Annotated[Redis, Depends(get_redis)]
+
+
+async def get_tenant_id(
+    session: SessionDep, x_api_key: Annotated[str | None, Header()] = None
+) -> uuid.UUID:
+    tenant_id = None
+    if x_api_key is not None:
+        # Its own transaction, finished before the service opens one on the same session.
+        async with session.begin():
+            tenant_id = await session.scalar(
+                select(Tenant.id).where(Tenant.api_key_hash == hash_api_key(x_api_key))
+            )
+    if tenant_id is None:
+        raise AppError(code="INVALID_API_KEY", status=401, title="Missing or invalid X-API-Key")
+    structlog.contextvars.bind_contextvars(tenant_id=str(tenant_id))
+    return tenant_id
+
+
+TenantIdDep = Annotated[uuid.UUID, Depends(get_tenant_id)]
 StrategyDep = Annotated[InventoryStrategy, Depends(get_strategy)]
 # The value ends up in logs and in the database, so only short, plain identifiers are accepted.
 CustomerIdDep = Annotated[str, Header(alias="X-Customer-Id", pattern=r"^[A-Za-z0-9._:-]{1,128}$")]

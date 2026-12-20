@@ -29,6 +29,9 @@ class SnapshotOut(BaseModel):
     held_units: int
     confirmed_units: int
     customers_over_limit: int
+    ledger_available: int
+    ledger_held: int
+    ledger_sold: int
     promised_units: int
     oversold_units: int
 

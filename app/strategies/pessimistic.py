@@ -11,16 +11,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Inventory
 from app.strategies.base import (
     CustomerLimitReached,
-    InventoryStrategy,
     ReserveCommand,
     Reserved,
     ReserveResult,
     SoldOut,
 )
-from app.strategies.queries import customer_units, insert_hold
+from app.strategies.postgres import PostgresStrategy
+from app.strategies.queries import customer_units, record_hold
 
 
-class PessimisticStrategy(InventoryStrategy):
+class PessimisticStrategy(PostgresStrategy):
     name = "pessimistic"
 
     async def reserve(self, session: AsyncSession, command: ReserveCommand) -> ReserveResult:
@@ -46,5 +46,5 @@ class PessimisticStrategy(InventoryStrategy):
                 held=Inventory.held + command.quantity,
             )
         )
-        await insert_hold(session, command)
+        await record_hold(session, command, available - command.quantity)
         return Reserved()

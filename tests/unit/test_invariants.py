@@ -14,6 +14,9 @@ HEALTHY = SaleSnapshot(
     held_units=30,
     confirmed_units=10,
     customers_over_limit=0,
+    ledger_available=60,
+    ledger_held=30,
+    ledger_sold=10,
 )
 
 
@@ -27,21 +30,33 @@ def test_healthy_sale_has_no_failures() -> None:
 
 
 def test_oversell_is_caught_even_when_the_counters_add_up() -> None:
-    lost_update = replace(HEALTHY, available=0, held=100, sold=0, held_units=150, confirmed_units=0)
-    assert failed(lost_update) == {"I1", "I2"}
+    lost_update = replace(
+        HEALTHY,
+        available=0,
+        held=100,
+        sold=0,
+        held_units=150,
+        confirmed_units=0,
+        # The ledger recorded all 150 reservations.
+        ledger_available=-50,
+        ledger_held=150,
+        ledger_sold=0,
+    )
+    assert failed(lost_update) == {"I1", "I2", "I5"}
     assert lost_update.oversold_units == 50
 
 
 @pytest.mark.parametrize(
     ("change", "expected"),
     [
-        ({"available": 61}, {"I2"}),  # the row does not add up
+        ({"available": 61, "ledger_available": 61}, {"I2"}),  # the row does not add up
+        ({"ledger_held": 29}, {"I5"}),  # a change without a ledger row
         ({"held_units": 31}, {"I2"}),  # a hold the counters do not know about
-        ({"available": -1, "held": 91, "held_units": 91}, {"I1", "I3"}),
+        ({"available": -1, "held": 91, "held_units": 91}, {"I1", "I3", "I5"}),
         ({"customers_over_limit": 2}, {"I6"}),
         (
             {"available": 0, "held": 0, "sold": 101, "held_units": 0, "confirmed_units": 101},
-            {"I1", "I2"},
+            {"I1", "I2", "I5"},
         ),
     ],
 )

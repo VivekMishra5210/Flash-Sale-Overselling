@@ -10,12 +10,13 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 2 (Correct DB strategies + concurrency tests), built 2026-12-20 on branch
-  `phase-2-db-strategies` (plan: `docs/phases/phase-2.md`). Local checks pass; the concurrency suite passed 20 runs in a
-  row; `make burst` is correct for all four new strategies. Waiting for: owner commit + push, CI green, owner review.
+- **Current phase:** Phase 3 (Reservation lifecycle + ledger), built 2026-12-20 on branch `phase-3-lifecycle-ledger`
+  (plan: `docs/phases/phase-3.md`). Local checks pass and the concurrency suite passed 20 runs.
+  Waiting for: owner commit + push, CI green, owner review.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
-- **Next step:** CI green on Phase 2 → owner confirms → Claude presents the Phase 3 plan.
+  Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
+- **Next step:** CI green on Phase 3 → owner confirms → Claude presents the Phase 4 plan.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -72,14 +73,14 @@ Only `naive` and `local_lock` are *expected* to violate I1/I2 (that is their pur
 
 ## 7. Strategies
 - `naive`: SELECT, check in Python, UPDATE (optional `NAIVE_RACE_DELAY_MS`). **Oversells.**
-- `local_lock`: per-sale `asyncio.Lock` in-process (needs `--workers 1`). Correct with 1 replica, **oversells with 3.**
+- `local_lock`: per-sale `asyncio.Lock` in-process (needs `--workers 1`). Correct only while one process does all the writing: **loses returned units to the expiry worker even with 1 replica, oversells with 3.**
 - `pessimistic`: `SELECT … FOR UPDATE`. Correct; latency grows with contention.
 - `atomic`: single conditional `UPDATE … WHERE available >= :q RETURNING`. Correct; strong baseline.
 - `optimistic`: `version` check + bounded retries with jitter. Correct; degrades under hot contention.
 - `redis_lua`: one Lua script checks sold-out flag + customer count, moves available→held, writes the reservation hash + holds sorted set, `XADD`s an event; Redis owns holds during the sale; `stream_persister` writes Postgres async. Correct; fastest; needs reconciliation.
 
 The per-customer limit (I6) and the SOLD_OUT flip are done **inside the same atomic step** as the decrement (same DB tx or same Lua script).
-Every strategy implements `expire_due()`; `expiry_worker` only calls it.
+Every strategy implements `release()` and `expire_due()` (one shared version for Postgres: `app/strategies/postgres.py`); `expiry_worker` only calls it.
 
 ## 8. Conventions
 - Type hints everywhere; mypy strict (`app/`, `workers/`); ruff clean.
@@ -87,6 +88,8 @@ Every strategy implements `expire_due()`; `expiry_worker` only calls it.
 - Config only via env vars in `app/config.py`; document every variable in `.env.example`.
 - Money = integer paise; time = UTC `timestamptz`; IDs = UUID4; `tenant_id` on tenant-owned tables from day one.
 - Every inventory counter change happens in the same transaction as its ledger row (DB strategies).
+- Lock order everywhere: reservation → inventory → sale (ADR-0005).
+- Time is compared with the database clock (`now()`), never a container clock. A hold is expired once `expires_at <= now()`; use `hold_is_live()` / `hold_is_overdue()`, not the bare status.
 - State change + outbox row in one transaction.
 - Transaction boundaries are explicit and visible in service code.
 - Errors: RFC 9457 `application/problem+json` with a stable `code`.
@@ -123,6 +126,7 @@ Every strategy implements `expire_due()`; `expiry_worker` only calls it.
 ## 11. Decisions log (ADRs in `docs/decisions/`)
 Written:
 - 0001: Inventory strategies behind one interface; the service owns the transaction; why the limit check is safe (`0001-inventory-strategy-pattern.md`)
+- 0005: Hold lifecycle, lock order, ledger opening balance (`0005-hold-lifecycle-and-ledger.md`)
 
 Planned:
 - 0002: `redis_lua`: Redis owns hold state during a live sale; AOF durability trade-off (with measured data)
@@ -155,6 +159,17 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D21 (2026-12-18) `naive` also checks the per-customer limit, with the same race.
 - D22 (2026-12-20) Health checks use their own Postgres pool (size 1), separate from the request pool, so a full
   request pool is not reported as Postgres being down. Pool saturation becomes a metric in Phase 9. Fix built in Phase 2.
+- D23 (2026-12-20) Lazy expiry: correctness never depends on worker timing; the worker only returns stock. → ADR-0005
+- D24 (2026-12-20) A hold's deadline is capped at the sale's `ends_at`. → ADR-0005
+- D25 (2026-12-20) `waiting_room_enabled: true` is rejected (`422 WAITING_ROOM_UNAVAILABLE`) until Phase 8.
+- D26 (2026-12-20) Workers poll about once a second and may run as several instances.
+- D27 (2026-12-20) Every sale has an opening ledger entry; only the admin reset deletes ledger rows. → ADR-0005
+
+Phase 3 notes (small, reversible; no ADR):
+- `make seed` prints the API key once; `uv run python -m scripts.seed --rotate-key` replaces a lost one.
+- `expire_due` handles one sale per call, so one damaged sale cannot stop expiry for the others.
+- `make burst STRATEGY=…` restarts the workers too: all containers must run the same strategy.
+- Phase 5: confirming an overdue hold must re-check the per-customer limit (it no longer counts that hold).
 
 Phase 2 notes (small, reversible; no ADR):
 - `RESERVATION_CONFLICT` (409) carries `"retryable": true`. Phase 4 must not store it as a final outcome.

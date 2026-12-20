@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, func
+from sqlalchemy import CheckConstraint, ColumnElement, DateTime, ForeignKey, Index, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.models.base import Base, one_of
@@ -13,10 +13,6 @@ class ReservationStatus(StrEnum):
     CONFIRMED = "CONFIRMED"
     EXPIRED = "EXPIRED"
     RELEASED = "RELEASED"
-
-
-# Statuses that occupy stock and count towards the per-customer limit.
-ACTIVE_STATUSES = (ReservationStatus.HELD, ReservationStatus.CONFIRMED)
 
 
 class Reservation(Base):
@@ -39,3 +35,20 @@ class Reservation(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+# A hold ends at `expires_at` by the database clock, not when the expiry worker marks it. Code that
+# reads holds uses these conditions instead of the bare status. `now()` is the start of the
+# transaction, so one transaction never changes its mind about a hold.
+
+
+def hold_is_live() -> ColumnElement[bool]:
+    return (Reservation.status == ReservationStatus.HELD) & (Reservation.expires_at > func.now())
+
+
+def hold_is_overdue() -> ColumnElement[bool]:
+    return (Reservation.status == ReservationStatus.HELD) & (Reservation.expires_at <= func.now())
+
+
+def counts_towards_limit() -> ColumnElement[bool]:
+    return (Reservation.status == ReservationStatus.CONFIRMED) | hold_is_live()
