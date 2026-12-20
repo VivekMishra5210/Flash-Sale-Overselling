@@ -18,6 +18,7 @@ async def get_invariants(
     report = await invariants.check_sale(session, sale_id)
     if report is None:
         raise sales.sale_not_found(sale_id)
+    contention = resources.strategy.contention
     return InvariantsResponse(
         sale_id=report.sale_id,
         ok=report.ok,
@@ -27,6 +28,8 @@ async def get_invariants(
             strategy=resources.strategy.name,
             db_pool_size=resources.settings.db_pool_size,
             naive_race_delay_ms=resources.settings.naive_race_delay_ms,
+            conflicts=contention.conflicts if contention else None,
+            retries=contention.retries if contention else None,
         ),
     )
 

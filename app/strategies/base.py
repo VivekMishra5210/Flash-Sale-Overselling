@@ -8,6 +8,7 @@ the same transaction as the counter change.
 """
 
 import uuid
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -49,14 +50,35 @@ class Conflict:
 ReserveResult = Reserved | SoldOut | CustomerLimitReached | Conflict
 
 
+@dataclass(slots=True)
+class ContentionStats:
+    """Counted since the process started."""
+
+    conflicts: int = 0  # attempts lost to another writer
+    retries: int = 0  # attempts made after a lost one
+
+
 class InventoryStrategy(Protocol):
+    """Strategies inherit from this explicitly, so methods with a body here are defaults."""
+
     @property
     def name(self) -> str: ...
 
+    @property
+    def contention(self) -> ContentionStats | None:
+        """None for strategies that never retry."""
+        return None
+
     async def warm(self, sale_id: uuid.UUID) -> None:
         """Prepare a sale before it goes live (e.g. load Redis counters)."""
-        ...
+        return None
+
+    def guard(self, sale_id: uuid.UUID) -> AbstractAsyncContextManager[None]:
+        """Entered by the service before the transaction and left after its commit or rollback."""
+        return nullcontext()
 
     async def reserve(self, session: AsyncSession, command: ReserveCommand) -> ReserveResult:
-        """Move units from available to held and insert the HELD reservation, or change nothing."""
+        """Move units from available to held and insert the HELD reservation, or change nothing.
+
+        "Change nothing" must hold even if the caller then commits."""
         ...

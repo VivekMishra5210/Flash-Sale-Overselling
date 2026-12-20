@@ -1,10 +1,13 @@
 # Run from WSL at the repo root. More targets arrive with later phases.
 COMPOSE := docker compose --profile core
 
-.PHONY: help up down logs migrate seed burst test lint fmt typecheck
+# Runs of the concurrency suite in `make test-concurrency`.
+REPEAT ?= 20
+
+.PHONY: help up down logs migrate seed burst test test-concurrency lint fmt typecheck
 
 help:  ## List targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
 
 up:  ## Build and start postgres, redis, api; wait until all are healthy
 	$(COMPOSE) up -d --build --wait
@@ -21,11 +24,18 @@ migrate:  ## Apply Alembic migrations to the database in DATABASE_URL
 seed:  ## Create the demo tenant, product and LIVE sale (needs `make migrate`; safe to re-run)
 	uv run python -m scripts.seed
 
-burst:  ## 2,000 simultaneous reserves against the demo sale (needs `make up migrate seed`)
-	uv run python -m benchmark.burst $(ARGS)
+# With STRATEGY, the api container is first rebuilt and restarted with it, and keeps running it.
+burst:  ## 2,000 simultaneous reserves on the demo sale; STRATEGY=atomic picks one (needs `make up migrate seed`)
+	$(if $(STRATEGY),INVENTORY_STRATEGY=$(STRATEGY) $(COMPOSE) up -d --build --wait api)
+	uv run python -m benchmark.burst $(if $(STRATEGY),--expect-strategy $(STRATEGY)) $(ARGS)
 
 test:  ## Run the test suite (needs `make up`: real Postgres + Redis)
 	uv run pytest
+
+test-concurrency:  ## Run the concurrency suite REPEAT times (default 20), stop at the first failure
+	@for i in $$(seq $(REPEAT)); do \
+		echo "run $$i of $(REPEAT)"; uv run pytest -q tests/concurrency || exit 1; \
+	done
 
 lint:  ## Lint and check formatting
 	uv run ruff check .

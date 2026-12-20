@@ -10,11 +10,12 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 1 (Domain model + naive strategy), built 2026-12-18 on branch `phase-1-domain-naive`
-  (plan: `docs/phases/phase-1.md`). Local checks pass; `make burst` oversells with no delay.
-  Waiting for: owner commit + push, CI green, owner review.
+- **Current phase:** Phase 2 (Correct DB strategies + concurrency tests), built 2026-12-20 on branch
+  `phase-2-db-strategies` (plan: `docs/phases/phase-2.md`). Local checks pass; the concurrency suite passed 20 runs in a
+  row; `make burst` is correct for all four new strategies. Waiting for: owner commit + push, CI green, owner review.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
-- **Next step:** CI green on Phase 1 → owner confirms → Claude presents the Phase 2 plan.
+  Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
+- **Next step:** CI green on Phase 2 → owner confirms → Claude presents the Phase 3 plan.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -30,9 +31,9 @@ Dev: WSL2 + Docker Desktop (WSL backend), repo inside the WSL filesystem. Uvicor
 |---|---|
 | Start / stop / logs (real since Phase 0) | `make up` · `make down` · `make logs` |
 | Migrate / seed (real) | `make migrate` · `make seed` |
-| Tests (real; need `make up`) / concurrency (Phase 2+) | `make test` · `make test-concurrency` |
+| Tests (real; need `make up`) / concurrency suite 20× (real) | `make test` · `make test-concurrency` (`REPEAT=5`) |
 | Lint / format / types (real) | `make lint` · `make fmt` · `make typecheck` |
-| Burst (real; needs `make up migrate seed`; resets the demo sale) | `make burst` · `make burst ARGS="--requests 500"` |
+| Burst (real; needs `make up migrate seed`; resets the demo sale) | `make burst` · `make burst STRATEGY=atomic` (restarts the api with it) · `make burst ARGS="--requests 500"` |
 | Check a sale's invariants from Postgres (real) | `uv run python -m benchmark.invariant [SALE_ID]` |
 | Benchmarks | `make bench` · `make bench-all` · `make report` (writes `docs/benchmarks.md`) |
 | Chaos | `make chaos` |
@@ -121,7 +122,7 @@ Every strategy implements `expire_due()`; `expiry_worker` only calls it.
 
 ## 11. Decisions log (ADRs in `docs/decisions/`)
 Written:
-- 0001: Inventory strategies behind one interface; the service owns the transaction (`0001-inventory-strategy-pattern.md`)
+- 0001: Inventory strategies behind one interface; the service owns the transaction; why the limit check is safe (`0001-inventory-strategy-pattern.md`)
 
 Planned:
 - 0002: `redis_lua`: Redis owns hold state during a live sale; AOF durability trade-off (with measured data)
@@ -152,6 +153,15 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D19 (2026-12-18) The service owns the transaction and passes the session to the strategy; `local_lock` needs a hook to hold its lock until after commit (Phase 2). The protocol grows as methods are first used. → ADR-0001
 - D20 (2026-12-18) Merchant product/sale endpoints are built in Phase 3; until then `scripts/seed.py` creates them.
 - D21 (2026-12-18) `naive` also checks the per-customer limit, with the same race.
+- D22 (2026-12-20) Health checks use their own Postgres pool (size 1), separate from the request pool, so a full
+  request pool is not reported as Postgres being down. Pool saturation becomes a metric in Phase 9. Fix built in Phase 2.
+
+Phase 2 notes (small, reversible; no ADR):
+- `RESERVATION_CONFLICT` (409) carries `"retryable": true`. Phase 4 must not store it as a final outcome.
+- Lost attempts and retries are counted in the strategy and shown in the admin invariants response (`runtime`) until
+  Phase 9 adds metrics. With several replicas they cover only the replica that answered.
+- Each API container uses `DB_POOL_SIZE + 1` Postgres connections (the extra one is the health pool, D22).
+- New concurrency tests must hold a lock to force the overlap; firing many requests at once can pass on broken code.
 
 Phase 1 notes (small, reversible; no ADR):
 - I1/I2 compare the counters with the `reservations` rows: a lost update leaves an `inventory` row that still adds up. One implementation: `app/services/invariants.py`. Checks not built yet report `not_checked`.
@@ -165,7 +175,7 @@ Phase 0 notes (small, reversible; no ADR):
 - Problem `type` = `urn:flashguard:problem:<CODE>`. Ruff excludes `*.md` (ruff 0.17 would reformat code blocks in docs).
 
 ## 12. Open questions
-- `/readyz` shares the API's connection pool, so it returns 503 while a burst keeps the pool full (seen in Phase 1). Keep ("saturated = not ready") or give the probe its own connection? Decide before Phase 8.
+None.
 
 ## graphify
 

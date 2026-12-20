@@ -31,8 +31,9 @@ async def create_reservation(
     quantity: int,
 ) -> ReservationResponse:
     # Transaction: sale check + counter change + reservation row. Any error raised inside the
-    # block rolls everything back; leaving it normally commits.
-    async with session.begin():
+    # block rolls everything back; leaving it normally commits. The strategy's guard is entered
+    # first and left last, so `local_lock` still holds its lock while the commit runs.
+    async with strategy.guard(sale_id), session.begin():
         sale = await session.scalar(select(Sale).where(Sale.id == sale_id))
         if sale is None:
             raise sale_not_found(sale_id)
@@ -77,6 +78,7 @@ async def create_reservation(
                     status=409,
                     title="Too much contention",
                     detail="The reservation lost to concurrent requests; try again.",
+                    extensions={"retryable": True},
                 )
             case _:
                 assert_never(result)

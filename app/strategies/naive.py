@@ -13,29 +13,27 @@ The per-customer limit check has the same race.
 """
 
 import asyncio
-import uuid
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ACTIVE_STATUSES, Inventory, Reservation, ReservationStatus
+from app.db.models import Inventory
 from app.strategies.base import (
     CustomerLimitReached,
+    InventoryStrategy,
     ReserveCommand,
     Reserved,
     ReserveResult,
     SoldOut,
 )
+from app.strategies.queries import customer_units, insert_hold
 
 
-class NaiveStrategy:
+class NaiveStrategy(InventoryStrategy):
     name = "naive"
 
     def __init__(self, race_delay_ms: int = 0) -> None:
         self._race_delay_s = race_delay_ms / 1000
-
-    async def warm(self, sale_id: uuid.UUID) -> None:
-        return None  # nothing to prepare: the inventory row is all it uses
 
     async def reserve(self, session: AsyncSession, command: ReserveCommand) -> ReserveResult:
         # 1. Read. No lock, so any number of transactions can see the same values.
@@ -46,18 +44,12 @@ class NaiveStrategy:
                 )
             )
         ).one()
-        already_taken = await session.scalar(
-            select(func.coalesce(func.sum(Reservation.quantity), 0)).where(
-                Reservation.sale_id == command.sale_id,
-                Reservation.customer_id == command.customer_id,
-                Reservation.status.in_(ACTIVE_STATUSES),
-            )
-        )
+        already_taken = await customer_units(session, command)
 
         # 2. Check, in Python, on values that may already be out of date.
         if row.available < command.quantity:
             return SoldOut()
-        if (already_taken or 0) + command.quantity > command.per_customer_limit:
+        if already_taken + command.quantity > command.per_customer_limit:
             return CustomerLimitReached()
 
         if self._race_delay_s > 0:
@@ -72,15 +64,5 @@ class NaiveStrategy:
                 held=row.held + command.quantity,
             )
         )
-        await session.execute(
-            insert(Reservation).values(
-                id=command.reservation_id,
-                tenant_id=command.tenant_id,
-                sale_id=command.sale_id,
-                customer_id=command.customer_id,
-                quantity=command.quantity,
-                status=ReservationStatus.HELD,
-                expires_at=command.expires_at,
-            )
-        )
+        await insert_hold(session, command)
         return Reserved()

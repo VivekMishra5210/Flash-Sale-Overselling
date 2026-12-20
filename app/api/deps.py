@@ -19,6 +19,7 @@ from app.strategies.base import InventoryStrategy
 class Resources:
     settings: Settings
     engine: AsyncEngine
+    health_engine: AsyncEngine
     sessionmaker: async_sessionmaker[AsyncSession]
     redis: Redis
     strategy: InventoryStrategy

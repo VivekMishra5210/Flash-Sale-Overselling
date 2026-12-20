@@ -4,6 +4,7 @@
   outage does not make an orchestrator restart healthy API containers.
 - `/readyz` (readiness): Postgres and Redis both answer. Each check has a 1s timeout and they run
   concurrently, so the probe fails fast with 503 instead of hanging when a dependency is down.
+  The Postgres check has its own connection: waiting buyers do not make the API "not ready".
 """
 
 import asyncio
@@ -23,7 +24,7 @@ CHECK_TIMEOUT_S = 1.0
 
 
 async def _check_postgres(resources: Resources) -> None:
-    async with resources.engine.connect() as conn:
+    async with resources.health_engine.connect() as conn:
         await conn.execute(text("SELECT 1"))
 
 

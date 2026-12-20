@@ -1,3 +1,4 @@
+import asyncio
 import time
 import uuid
 
@@ -5,7 +6,7 @@ from httpx import AsyncClient
 
 from app.config import Settings
 from app.core.errors import PROBLEM_JSON
-from tests.conftest import ClientFactory
+from tests.conftest import ClientFactory, SaleFactory
 
 # Nothing listens on port 1, so connecting fails immediately ("connection refused").
 DEAD_REDIS_URL = "redis://127.0.0.1:1/0"
@@ -53,6 +54,25 @@ async def test_readyz_names_postgres_when_postgres_is_down(
 
     assert response.status_code == 503
     assert response.json()["failed"] == ["postgres"]
+
+
+async def test_readyz_is_200_while_the_request_pool_is_full(
+    settings: Settings, client_factory: ClientFactory, make_sale: SaleFactory
+) -> None:
+    sale_id = await make_sale()
+    # One request connection, kept busy for longer than the probe's 1s timeout.
+    busy = settings.model_copy(update={"db_pool_size": 1, "naive_race_delay_ms": 2500})
+    async with client_factory(busy) as client:
+        buyer = asyncio.create_task(
+            client.post(
+                f"/v1/sales/{sale_id}/reservations", json={}, headers={"X-Customer-Id": "a"}
+            )
+        )
+        await asyncio.sleep(0.5)  # the buyer is now inside its race delay
+        response = await client.get("/readyz")
+        assert not buyer.done()
+        assert response.status_code == 200, response.text
+        assert (await buyer).status_code == 201
 
 
 async def test_request_id_is_echoed_when_valid(client: AsyncClient) -> None:
