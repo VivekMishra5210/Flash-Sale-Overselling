@@ -22,12 +22,19 @@ async def attempt(
     sale_id: uuid.UUID,
     customer_id: str,
     quantity: int = 1,
+    key: str | None = None,
 ) -> str:
-    """Reserve through the service; return "RESERVED" or the error code."""
+    """Reserve through the service, with a new idempotency key unless one is given; return
+    "RESERVED" or the error code."""
     async with sessions() as session:
         try:
             await create_reservation(
-                session, strategy, sale_id=sale_id, customer_id=customer_id, quantity=quantity
+                session,
+                strategy,
+                sale_id=sale_id,
+                customer_id=customer_id,
+                quantity=quantity,
+                idempotency_key=key or str(uuid.uuid4()),
             )
         except AppError as exc:
             return exc.code
@@ -84,9 +91,14 @@ async def hold(
     """Reserve one unit through the service and return the reservation id."""
     async with sessions() as session:
         created = await create_reservation(
-            session, strategy, sale_id=sale_id, customer_id=customer_id, quantity=1
+            session,
+            strategy,
+            sale_id=sale_id,
+            customer_id=customer_id,
+            quantity=1,
+            idempotency_key=str(uuid.uuid4()),
         )
-    return created.id
+    return created.reservation.id
 
 
 async def release(

@@ -92,3 +92,4 @@ TenantIdDep = Annotated[uuid.UUID, Depends(get_tenant_id)]
 StrategyDep = Annotated[InventoryStrategy, Depends(get_strategy)]
 # The value ends up in logs and in the database, so only short, plain identifiers are accepted.
 CustomerIdDep = Annotated[str, Header(alias="X-Customer-Id", pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
+IdempotencyKeyDep = Annotated[str, Header(alias="Idempotency-Key", pattern=r"^[\x21-\x7E]{1,255}$")]

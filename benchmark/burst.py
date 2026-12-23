@@ -47,7 +47,10 @@ async def reserve(client: httpx.AsyncClient, sale_id: uuid.UUID, start: asyncio.
         response = await client.post(
             f"/v1/sales/{sale_id}/reservations",
             json={"quantity": 1},
-            headers={"X-Customer-Id": f"burst-{uuid.uuid4()}"},
+            headers={
+                "X-Customer-Id": f"burst-{uuid.uuid4()}",
+                "Idempotency-Key": str(uuid.uuid4()),
+            },
         )
     except httpx.HTTPError as exc:
         return f"no response: {type(exc).__name__}"

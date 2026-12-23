@@ -26,7 +26,9 @@ async def test_lock_is_held_until_after_the_commit(
 
     async with sessionmaker() as session:
         event.listen(session.sync_session, "after_commit", record)  # runs once COMMIT has returned
-        await create_reservation(session, strategy, sale_id=sale_id, customer_id="a", quantity=1)
+        await create_reservation(
+            session, strategy, sale_id=sale_id, customer_id="a", quantity=1, idempotency_key="k"
+        )
 
     assert locked_after_commit == [True]
     assert sale_id not in strategy._locks  # released and dropped afterwards

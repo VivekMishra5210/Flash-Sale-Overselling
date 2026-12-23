@@ -10,12 +10,17 @@ from tests.conftest import ADMIN_TOKEN, SaleFactory
 
 
 async def reserve(
-    client: AsyncClient, sale_id: uuid.UUID, customer: str = "alice", quantity: int = 1
+    client: AsyncClient,
+    sale_id: uuid.UUID,
+    customer: str = "alice",
+    quantity: int = 1,
+    key: str | None = None,
 ) -> Response:
+    """With a new idempotency key unless one is given."""
     return await client.post(
         f"/v1/sales/{sale_id}/reservations",
         json={"quantity": quantity},
-        headers={"X-Customer-Id": customer},
+        headers={"X-Customer-Id": customer, "Idempotency-Key": key or str(uuid.uuid4())},
     )
 
 
@@ -93,10 +98,13 @@ async def test_sale_not_accepting_reservations(
 @pytest.mark.parametrize(
     ("headers", "body"),
     [
-        ({}, {"quantity": 1}),
-        ({"X-Customer-Id": "has spaces"}, {"quantity": 1}),
-        ({"X-Customer-Id": "alice"}, {"quantity": 0}),
-        ({"X-Customer-Id": "alice"}, {"quantity": 1, "unknown": True}),
+        ({"Idempotency-Key": "k"}, {"quantity": 1}),
+        ({"X-Customer-Id": "has spaces", "Idempotency-Key": "k"}, {"quantity": 1}),
+        ({"X-Customer-Id": "alice"}, {"quantity": 1}),
+        ({"X-Customer-Id": "alice", "Idempotency-Key": "has spaces"}, {"quantity": 1}),
+        ({"X-Customer-Id": "alice", "Idempotency-Key": "k" * 256}, {"quantity": 1}),
+        ({"X-Customer-Id": "alice", "Idempotency-Key": "k"}, {"quantity": 0}),
+        ({"X-Customer-Id": "alice", "Idempotency-Key": "k"}, {"quantity": 1, "unknown": True}),
     ],
 )
 async def test_invalid_request(

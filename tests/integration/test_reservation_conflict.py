@@ -18,7 +18,7 @@ async def test_conflict_is_a_retryable_problem(
 ) -> None:
     sale_id = await make_sale()
     url = f"/v1/sales/{sale_id}/reservations"
-    buyer = {"X-Customer-Id": "a"}
+    buyer = {"X-Customer-Id": "a", "Idempotency-Key": "k"}
     optimistic = settings.model_copy(
         update={"inventory_strategy": "optimistic", "optimistic_max_attempts": 1}
     )
@@ -45,5 +45,5 @@ async def test_conflict_is_a_retryable_problem(
         assert report.json()["runtime"]["conflicts"] == 1
         assert report.json()["runtime"]["retries"] == 0
 
-        # Taking the advice works.
+        # Taking the advice works, with the same key: a conflict is not a stored answer.
         assert (await client.post(url, json={}, headers=buyer)).status_code == 201

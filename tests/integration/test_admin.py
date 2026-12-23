@@ -5,6 +5,7 @@ from httpx import AsyncClient
 
 from app.config import Settings
 from tests.conftest import ADMIN_TOKEN, ClientFactory, SaleFactory
+from tests.integration.test_reservations import reserve
 
 ADMIN = {"X-Admin-Token": ADMIN_TOKEN}
 
@@ -33,8 +34,7 @@ async def test_admin_routes_absent_without_configured_token(
 
 async def test_reset_restores_stock(client: AsyncClient, make_sale: SaleFactory) -> None:
     sale_id = await make_sale(units=1)
-    url = f"/v1/sales/{sale_id}/reservations"
-    assert (await client.post(url, json={}, headers={"X-Customer-Id": "a"})).status_code == 201
+    assert (await reserve(client, sale_id, "a")).status_code == 201
 
     assert (await client.post(f"/admin/sales/{sale_id}/reset", headers=ADMIN)).status_code == 204
 
@@ -42,7 +42,7 @@ async def test_reset_restores_stock(client: AsyncClient, make_sale: SaleFactory)
     assert report["ok"] is True
     assert report["snapshot"]["reservations"] == 0
     assert report["snapshot"]["available"] == 1
-    assert (await client.post(url, json={}, headers={"X-Customer-Id": "a"})).status_code == 201
+    assert (await reserve(client, sale_id, "a")).status_code == 201
 
 
 async def test_unknown_sale(client: AsyncClient) -> None:
