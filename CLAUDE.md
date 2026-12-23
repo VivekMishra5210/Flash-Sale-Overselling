@@ -10,13 +10,13 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 3 (Reservation lifecycle + ledger), built 2026-12-20 on branch `phase-3-lifecycle-ledger`
-  (plan: `docs/phases/phase-3.md`). Local checks pass and the concurrency suite passed 20 runs.
-  Waiting for: owner commit + push, CI green, owner review.
+- **Current phase:** Phase 4 (Idempotency), branch `phase-4-idempotency`. Plan approved
+  2026-12-23 (`docs/phases/phase-4.md`); being built by Claude on its own under the Phase 4 exception in section 10.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
-- **Next step:** CI green on Phase 3 → owner confirms → Claude presents the Phase 4 plan.
+  Phase 3 (Reservation lifecycle + ledger): merged into `main` (PR #4), CI green (confirmed 2026-12-23).
+- **Next step:** Claude finishes Phase 4 → owner reviews, pushes, opens the PR.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -110,6 +110,11 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 
 ## 10. Hard rules: never
 - Never run git commit, git push, or create/switch branches. The owner does all git operations. At the end of a phase, suggest a commit message and the list of files to commit.
+  - **Exception, Phase 4 only** (owner, 2026-12-23): Claude may commit, and only commit, after each completed step (at most 9)
+    on `phase-4-idempotency`. Never push, merge, switch branches, rebase, amend or force. Message format, exactly:
+    `41 - <what this step did>` for step 1, `42 - …` for step 2; a fix to a committed step is a new commit `41a - <fix>`.
+    Every commit passes `make lint typecheck test`. Stop only if correctness cannot be guaranteed, or for a new dependency, a
+    change outside Phase 4, or anything irreversible: commit what is safe, write the blocker in `docs/phases/phase-4.md`.
 - Never write code for a phase that hasn't been approved, and never start the next phase without the owner's confirmation.
 - Never use SQLite, or fake/mock Postgres or Redis, in tests: always real Postgres + Redis. (Mocking the
   *payment provider* is expected: the `mock_payment` service and locally signed fake webhooks.)
@@ -164,6 +169,9 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D25 (2026-12-20) `waiting_room_enabled: true` is rejected (`422 WAITING_ROOM_UNAVAILABLE`) until Phase 8.
 - D26 (2026-12-20) Workers poll about once a second and may run as several instances.
 - D27 (2026-12-20) Every sale has an opening ledger entry; only the admin reset deletes ledger rows. → ADR-0005
+- D28 (2026-12-23) `SALE_NOT_LIVE` is not stored as an idempotent outcome: a retry may succeed. → ADR-0003
+- D29 (2026-12-23) `expiry_worker` deletes idempotency keys older than 24 h, about once a minute, in small batches. → ADR-0003
+- D30 (2026-12-23) `idempotency_keys` has a `sale_id` column, for the admin reset and the I7 check. → ADR-0003
 
 Phase 3 notes (small, reversible; no ADR):
 - `make seed` prints the API key once; `uv run python -m scripts.seed --rotate-key` replaces a lost one.

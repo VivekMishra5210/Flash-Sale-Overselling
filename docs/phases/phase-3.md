@@ -1,6 +1,6 @@
 # Phase 3 — Reservation lifecycle + ledger (plan)
 
-Status: **approved and built 2026-12-20; local checks pass; waiting for CI green after push.** Source: `docs/plan.md` §6, §8.1, §8.3, §9, §11 Phase 3. Rules: `CLAUDE.md`.
+Status: **complete; merged into `main` (PR #4), CI green (confirmed 2026-12-23).** Source: `docs/plan.md` §6, §8.1, §8.3, §9, §11 Phase 3. Rules: `CLAUDE.md`.
 
 Goal: holds end. A buyer can release one, a worker expires the rest, stock returns exactly once, and an append-only
 ledger proves every counter change. Merchants can create sales, and sales start and end by themselves.
