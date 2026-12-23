@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from app.api.admin import router as admin_router
 from app.api.deps import Resources
 from app.api.health import router as health_router
+from app.api.v1.orders import router as orders_router
 from app.api.v1.products import router as products_router
 from app.api.v1.reservations import router as reservations_router
 from app.api.v1.sales import router as sales_router
@@ -22,12 +23,17 @@ from app.core.errors import install_error_handlers
 from app.core.logging import RequestContextMiddleware, configure_logging
 from app.db.redis import create_redis
 from app.db.session import create_engine, create_health_engine, create_sessionmaker
+from app.services.payments.base import PaymentProvider
+from app.services.payments.factory import create_provider
 from app.strategies.factory import create_strategy
 
 logger = structlog.stdlib.get_logger(__name__)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, payments: PaymentProvider | None = None
+) -> FastAPI:
+    """`payments` replaces the configured provider, for tests that run it in the same process."""
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_json)
 
@@ -38,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_engine(settings.database_url, pool_size=settings.db_pool_size)
         health_engine = create_health_engine(settings.database_url)
         redis = create_redis(settings.redis_url)
+        provider = payments or create_provider(settings)
         app.state.resources = Resources(
             settings=settings,
             engine=engine,
@@ -45,17 +52,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sessionmaker=create_sessionmaker(engine),
             redis=redis,
             strategy=create_strategy(settings),
+            payments=provider,
         )
         logger.info(
             "startup",
             environment=settings.environment,
             strategy=settings.inventory_strategy,
+            payment_provider=provider.name,
             db_pool_size=settings.db_pool_size,
             naive_race_delay_ms=settings.naive_race_delay_ms,
         )
         try:
             yield
         finally:
+            await provider.aclose()
             await redis.aclose()
             await engine.dispose()
             await health_engine.dispose()
@@ -68,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(products_router)
     app.include_router(sales_router)
     app.include_router(reservations_router)
+    app.include_router(orders_router)
     if settings.admin_token is not None:
         app.include_router(admin_router)
     return app

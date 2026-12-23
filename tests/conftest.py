@@ -7,7 +7,7 @@ never touch seeded or benchmark data."""
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -25,6 +25,7 @@ from app.db.models import Product, Sale, SaleStatus, Tenant
 from app.db.session import create_engine, create_sessionmaker
 from app.main import create_app
 from app.services.ledger import create_inventory
+from app.services.payments.base import PaymentProvider
 
 ADMIN_TOKEN = "test-admin-token"
 
@@ -65,8 +66,10 @@ def test_database_url() -> str:
 
 
 @asynccontextmanager
-async def _running_client(settings: Settings) -> AsyncIterator[AsyncClient]:
-    app = create_app(settings)
+async def _running_client(
+    settings: Settings, payments: PaymentProvider | None = None
+) -> AsyncIterator[AsyncClient]:
+    app = create_app(settings, payments)
     # httpx's ASGITransport does not send ASGI lifespan events, so run the lifespan here
     # (it creates and later closes the DB engine and Redis client).
     async with app.router.lifespan_context(app):
@@ -75,7 +78,10 @@ async def _running_client(settings: Settings) -> AsyncIterator[AsyncClient]:
             yield client
 
 
-ClientFactory = Callable[[Settings], AbstractAsyncContextManager[AsyncClient]]
+class ClientFactory(Protocol):
+    def __call__(
+        self, settings: Settings, payments: PaymentProvider | None = None
+    ) -> AbstractAsyncContextManager[AsyncClient]: ...
 
 
 @pytest.fixture

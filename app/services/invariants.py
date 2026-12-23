@@ -17,6 +17,7 @@ from app.db.models import (
     IdempotencyKey,
     Inventory,
     InventoryLedger,
+    Order,
     Reservation,
     ReservationStatus,
     Sale,
@@ -54,10 +55,14 @@ class SaleSnapshot:
     ledger_available: int
     ledger_held: int
     ledger_sold: int
-    # Idempotency keys that stored a 201, and how many different reservations of the same customer
-    # they name:
+    # Idempotency keys that stored a reservation (201), and how many different reservations of the
+    # same customer they name:
     stored_successes: int
     stored_successes_matched: int
+    # The same for checkout answers and orders. Several keys may name one order: a hold has one
+    # order however often it is checked out.
+    stored_checkouts: int
+    stored_checkouts_matched: int
 
     @property
     def promised_units(self) -> int:
@@ -129,9 +134,11 @@ def evaluate(s: SaleSnapshot) -> list[InvariantCheck]:
         check(
             "I7",
             "Idempotency",
-            s.stored_successes == s.stored_successes_matched,
-            f"{s.stored_successes} stored 201 answers name {s.stored_successes_matched} different "
-            f"existing reservations",
+            s.stored_successes == s.stored_successes_matched
+            and s.stored_checkouts == s.stored_checkouts_matched,
+            f"{s.stored_successes} stored reservations name {s.stored_successes_matched} different "
+            f"existing ones; {s.stored_checkouts_matched} of {s.stored_checkouts} stored checkouts "
+            f"name an existing order",
         ),
     ]
 
@@ -170,7 +177,8 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
         .where(InventoryLedger.sale_id == sale_id)
         .subquery()
     )
-    # The reserve endpoint is the only one that stores answers so far.
+    # Two endpoints store a 201: reserve, and checkout, whose answer names its reservation.
+    is_checkout = IdempotencyKey.response_body.has_key("reservation_id")
     stored = (
         select(
             func.count().label("stored_successes"),
@@ -183,7 +191,23 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
             & (Reservation.sale_id == IdempotencyKey.sale_id)
             & (Reservation.customer_id == IdempotencyKey.customer_id),
         )
-        .where(IdempotencyKey.sale_id == sale_id, IdempotencyKey.response_code == 201)
+        .where(IdempotencyKey.sale_id == sale_id, IdempotencyKey.response_code == 201, ~is_checkout)
+        .subquery()
+    )
+    checkouts = (
+        select(
+            func.count().label("stored_checkouts"),
+            func.count(Order.id).label("stored_checkouts_matched"),
+        )
+        .select_from(IdempotencyKey)
+        .outerjoin(
+            Order,
+            (Order.id == cast(IdempotencyKey.response_body["id"].astext, Uuid))
+            & (Order.sale_id == IdempotencyKey.sale_id)
+            & (Order.customer_id == IdempotencyKey.customer_id)
+            & (Order.provider_order_id == IdempotencyKey.response_body["provider_order_id"].astext),
+        )
+        .where(IdempotencyKey.sale_id == sale_id, IdempotencyKey.response_code == 201, is_checkout)
         .subquery()
     )
     over_limit = (
@@ -211,11 +235,14 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
             ledger.c.ledger_sold,
             stored.c.stored_successes,
             stored.c.stored_successes_matched,
+            checkouts.c.stored_checkouts,
+            checkouts.c.stored_checkouts_matched,
         )
         .join(Inventory, Inventory.sale_id == Sale.id)
         .join(totals, true())
         .join(ledger, true())
         .join(stored, true())
+        .join(checkouts, true())
         .where(Sale.id == sale_id)
     )
     async with session.begin():
