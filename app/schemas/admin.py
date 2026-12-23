@@ -32,6 +32,8 @@ class SnapshotOut(BaseModel):
     ledger_available: int
     ledger_held: int
     ledger_sold: int
+    stored_successes: int
+    stored_successes_matched: int
     promised_units: int
     oversold_units: int
 

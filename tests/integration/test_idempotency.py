@@ -9,6 +9,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import IdempotencyKey, Sale, SaleStatus
+from app.services.invariants import CheckStatus
+from tests.concurrency.helpers import report_for, statuses
 from tests.conftest import SaleFactory
 from tests.integration.test_reservations import assert_invariants, assert_problem, reserve
 
@@ -146,3 +148,24 @@ async def test_customers_and_tenants_do_not_share_keys(
     assert [answer.status_code for answer in answers] == [201, 201, 201]
     assert len({answer.json()["id"] for answer in answers}) == 3
     await assert_invariants(client, sale_id, reservations=2)
+
+
+@pytest.mark.parametrize("damage", ["shared", "missing"])
+async def test_i7_reports_stored_answers_without_their_own_reservation(
+    client: AsyncClient, make_sale: SaleFactory, sessionmaker: Sessions, damage: str
+) -> None:
+    sale_id = await make_sale(per_customer_limit=5)
+    first = (await reserve(client, sale_id, key="k1")).json()
+    await reserve(client, sale_id, key="k2")
+    assert statuses(await report_for(sessionmaker, sale_id))["I7"] is CheckStatus.PASS
+
+    named = first["id"] if damage == "shared" else str(uuid.uuid4())
+    async with sessionmaker() as session, session.begin():
+        await session.execute(
+            update(IdempotencyKey)
+            .where(IdempotencyKey.sale_id == sale_id, IdempotencyKey.key == "k2")
+            .values(response_body={**first, "id": named})
+        )
+    report = await report_for(sessionmaker, sale_id)
+    assert statuses(report)["I7"] is CheckStatus.FAIL
+    assert not report.ok

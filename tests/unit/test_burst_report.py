@@ -31,6 +31,8 @@ def render(
             ledger_available=0,
             ledger_held=100,
             ledger_sold=0,
+            stored_successes=reservations,
+            stored_successes_matched=reservations,
             promised_units=reservations,
             oversold_units=50,
         ),

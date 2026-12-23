@@ -34,7 +34,8 @@ async def test_admin_routes_absent_without_configured_token(
 
 async def test_reset_restores_stock(client: AsyncClient, make_sale: SaleFactory) -> None:
     sale_id = await make_sale(units=1)
-    assert (await reserve(client, sale_id, "a")).status_code == 201
+    first = await reserve(client, sale_id, "a", key="k")
+    assert first.status_code == 201
 
     assert (await client.post(f"/admin/sales/{sale_id}/reset", headers=ADMIN)).status_code == 204
 
@@ -42,7 +43,10 @@ async def test_reset_restores_stock(client: AsyncClient, make_sale: SaleFactory)
     assert report["ok"] is True
     assert report["snapshot"]["reservations"] == 0
     assert report["snapshot"]["available"] == 1
-    assert (await reserve(client, sale_id, "a")).status_code == 201
+    # The old key is forgotten too; replaying it would name a reservation that is gone.
+    again = await reserve(client, sale_id, "a", key="k")
+    assert again.status_code == 201
+    assert again.json()["id"] != first.json()["id"]
 
 
 async def test_unknown_sale(client: AsyncClient) -> None:
@@ -70,4 +74,4 @@ async def test_invariants_report_runtime_and_unchecked_items(
         "retries": None,
     }
     # Checks that do not exist yet must never be shown as passing.
-    assert {c["id"] for c in body["checks"] if c["status"] == "not_checked"} == {"I4", "I7"}
+    assert {c["id"] for c in body["checks"] if c["status"] == "not_checked"} == {"I4"}
