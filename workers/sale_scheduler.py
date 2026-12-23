@@ -31,4 +31,4 @@ async def tick(context: WorkerContext) -> None:
 
 
 if __name__ == "__main__":
-    main("sale_scheduler", tick, lambda settings: settings.scheduler_interval_ms)
+    main("sale_scheduler", (tick, lambda settings: settings.scheduler_interval_ms))

@@ -46,6 +46,7 @@ class AppError(Exception):
         title: str,
         detail: str | None = None,
         extensions: dict[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(detail or title)
         self.code = code
@@ -53,6 +54,12 @@ class AppError(Exception):
         self.title = title
         self.detail = detail
         self.extensions = extensions or {}
+        self.headers = headers
+
+
+class Rejection(AppError):
+    """A final "no" (such as sold out), stored and replayed for the same Idempotency-Key. Use a
+    plain AppError when trying the same request again may succeed."""
 
 
 def problem_response(
@@ -102,6 +109,7 @@ async def _app_error_handler(request: Request, exc: Exception) -> JSONResponse:
         detail=exc.detail,
         instance=request.url.path,
         extensions=exc.extensions,
+        headers=exc.headers,
     )
 
 

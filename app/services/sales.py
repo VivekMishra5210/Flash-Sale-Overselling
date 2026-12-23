@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.db.models import (
+    IdempotencyKey,
     Inventory,
     InventoryLedger,
     Product,
@@ -217,14 +218,16 @@ async def _transition(
 
 
 async def reset_sale(session: AsyncSession, sale_id: uuid.UUID) -> None:
-    """Dev/bench only: drop the sale's reservations and ledger, restore full stock with a new
-    opening balance, and make it LIVE. The only code that deletes ledger rows.
+    """Dev/bench only: drop the sale's reservations, ledger and idempotency keys, restore full
+    stock with a new opening balance, and make it LIVE. The only code that deletes ledger rows.
 
     Run it only when no buyers are active. It does not move `starts_at`/`ends_at`."""
     async with session.begin():
         sale = await session.scalar(select(Sale).where(Sale.id == sale_id))
         if sale is None:
             raise sale_not_found(sale_id)
+        # Otherwise a repeated request would replay a reservation that no longer exists.
+        await session.execute(delete(IdempotencyKey).where(IdempotencyKey.sale_id == sale_id))
         # Workers may be running, so lock in the usual order. Locking the reservations first also
         # means no worker can add a ledger row for them after the ledger has been cleared.
         await session.execute(

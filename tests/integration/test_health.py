@@ -65,7 +65,9 @@ async def test_readyz_is_200_while_the_request_pool_is_full(
     async with client_factory(busy) as client:
         buyer = asyncio.create_task(
             client.post(
-                f"/v1/sales/{sale_id}/reservations", json={}, headers={"X-Customer-Id": "a"}
+                f"/v1/sales/{sale_id}/reservations",
+                json={},
+                headers={"X-Customer-Id": "a", "Idempotency-Key": "k"},
             )
         )
         await asyncio.sleep(0.5)  # the buyer is now inside its race delay

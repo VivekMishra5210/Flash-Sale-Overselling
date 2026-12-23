@@ -15,7 +15,7 @@ deadlock, and the ledger must explain every counter change (I5).
 3. **Conditional status changes decide who wins:** `UPDATE reservations ... WHERE status = 'HELD' ... RETURNING`. Stock moves only
    for the rows returned. The race is real even though release needs `expires_at > now()` and expiry the opposite: a
    release that started just before the deadline and an expiry that started just after it can both qualify.
-4. **One lock order: reservation → inventory → sale.** The scheduler locks only `sales` rows, and the admin reset follows
+4. **One lock order: reservation → inventory → sale** (since Phase 4 the idempotency key comes before these, ADR-0003). The scheduler locks only `sales` rows, and the admin reset follows
    the order too.
 5. **One implementation of "give back" for all Postgres strategies** (`app/strategies/postgres.py`). Returning units needs no
    check, so one relative `UPDATE` is always right. It also increments `version`; otherwise a concurrent `optimistic`

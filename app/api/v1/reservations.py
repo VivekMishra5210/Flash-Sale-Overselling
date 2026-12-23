@@ -1,10 +1,11 @@
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
-from app.api.deps import CustomerIdDep, SessionDep, StrategyDep
+from app.api.deps import CustomerIdDep, IdempotencyKeyDep, SessionDep, StrategyDep
 from app.schemas.reservations import ReservationCreate, ReservationResponse
 from app.services import reservations
+from app.services.idempotency import REPLAYED_HEADER
 
 router = APIRouter(prefix="/v1", tags=["reservations"])
 
@@ -14,12 +15,22 @@ async def create_reservation(
     sale_id: uuid.UUID,
     body: ReservationCreate,
     customer_id: CustomerIdDep,
+    idempotency_key: IdempotencyKeyDep,
     session: SessionDep,
     strategy: StrategyDep,
+    response: Response,
 ) -> ReservationResponse:
-    return await reservations.create_reservation(
-        session, strategy, sale_id=sale_id, customer_id=customer_id, quantity=body.quantity
+    created = await reservations.create_reservation(
+        session,
+        strategy,
+        sale_id=sale_id,
+        customer_id=customer_id,
+        quantity=body.quantity,
+        idempotency_key=idempotency_key,
     )
+    if created.replayed:
+        response.headers[REPLAYED_HEADER] = "true"
+    return created.reservation
 
 
 @router.delete("/reservations/{reservation_id}", status_code=204)

@@ -17,6 +17,8 @@ HEALTHY = SaleSnapshot(
     ledger_available=60,
     ledger_held=30,
     ledger_sold=10,
+    stored_successes=45,
+    stored_successes_matched=45,
 )
 
 
@@ -54,6 +56,7 @@ def test_oversell_is_caught_even_when_the_counters_add_up() -> None:
         ({"held_units": 31}, {"I2"}),  # a hold the counters do not know about
         ({"available": -1, "held": 91, "held_units": 91}, {"I1", "I3", "I5"}),
         ({"customers_over_limit": 2}, {"I6"}),
+        ({"stored_successes_matched": 44}, {"I7"}),  # two keys, one reservation
         (
             {"available": 0, "held": 0, "sold": 101, "held_units": 0, "confirmed_units": 101},
             {"I1", "I2", "I5"},

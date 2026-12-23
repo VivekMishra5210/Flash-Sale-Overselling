@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     expiry_interval_ms: int = Field(default=1000, ge=10, le=60_000)
     expiry_batch_size: int = Field(default=100, ge=1, le=1000)
     scheduler_interval_ms: int = Field(default=1000, ge=10, le=60_000)
+    # The expiry worker also deletes idempotency keys older than this. Until then a repeated
+    # request gets its original answer.
+    idempotency_retention_hours: int = Field(default=24, ge=1)
+    idempotency_cleanup_interval_ms: int = Field(default=60_000, ge=10, le=3_600_000)
 
     # Unset or empty = the /admin routes do not exist.
     admin_token: SecretStr | None = None

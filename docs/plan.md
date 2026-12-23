@@ -185,7 +185,7 @@ Conventions: UUID primary keys (uuid4) unless noted; all timestamps `timestamptz
 | `payments` | id, tenant_id, order_id, provider, provider_order_id, provider_payment_id (UNIQUE, nullable), status, raw_payload jsonb | |
 | `processed_webhooks` | (provider, event_id) PK, received_at | inbound webhook dedupe |
 | `inventory_ledger` | id (bigserial), tenant_id, sale_id, reservation_id, event_type, delta_available, delta_held, delta_sold, created_at | **append-only**; event_type: RESERVED, RELEASED, EXPIRED, SOLD, ADJUSTED |
-| `idempotency_keys` | (tenant_id, customer_id, key) PK, request_hash, status, locked_until (nullable), response_code, response_body jsonb, created_at | status: IN_PROGRESS, COMPLETED; 24h retention; see 8.5 |
+| `idempotency_keys` | (tenant_id, customer_id, key) PK, sale_id (nullable), request_hash, status, locked_until (nullable), response_code, response_body jsonb, created_at | status: IN_PROGRESS, COMPLETED; 24h retention; see 8.5 |
 | `outbox` | id (bigserial), tenant_id, aggregate_type, aggregate_id, event_type, payload jsonb, created_at, published_at (nullable) | written in the same transaction as the state change |
 | `webhook_endpoints` (stretch) | id, tenant_id, url, secret, active | merchant webhook targets |
 | `webhook_deliveries` (stretch) | id, outbox_id, endpoint_id, attempt, status, next_attempt_at, last_error | retries + dead-letter |
@@ -300,13 +300,14 @@ Performing the refund is out of scope. Document this in an ADR.
 - Header `Idempotency-Key`, scoped per **(tenant_id, customer_id, key)**, required on reserve and checkout.
   The request hash covers method, path and body.
 - **DB strategies, reserve:** the idempotency row is written as COMPLETED (with the response) in the
-  **same transaction** as the reservation (the key INSERT is the first statement, so a concurrent
-  duplicate blocks on the primary key, then gets a conflict once the winner commits, rolls back, and replays
-  the stored response). No IN_PROGRESS state is needed.
+  **same transaction** as the reservation. The key's `INSERT ... ON CONFLICT DO NOTHING` is the first write,
+  before the sale's status is checked, so a concurrent duplicate waits on the primary key; once the winner
+  commits, it inserts nothing and replays the stored response. No IN_PROGRESS state is ever visible.
 - **`redis_lua` reserve and checkout (all strategies):** first `INSERT ... ON CONFLICT DO NOTHING` a row
   with status IN_PROGRESS, request hash and a lease `locked_until = now() + 30s`. On completion, store the
   response and set COMPLETED. A request that finds an IN_PROGRESS row whose lease has expired may take it
-  over (conditional `UPDATE ... WHERE locked_until < now()`) and re-run; the operation underneath must be
+  over (conditional `UPDATE ... WHERE locked_until <= now()`) and re-run; a former owner that finishes late
+  must notice this and change nothing (the final transaction first locks the key and compares `locked_until`); the operation underneath must be
   safe to re-run (reservation_id / order upserts).
 - **Checkout is safe to re-run** (e.g. after a lease takeover): if an order already exists for the
   reservation (`orders.reservation_id` is UNIQUE), reuse that order and its existing provider order instead
@@ -318,11 +319,12 @@ Performing the refund is out of scope. Document this in an ADR.
   (lease mode). Final outcomes are stored and replayed: `2xx` and business `4xx` such as
   `409 SOLD_OUT`, `409 CUSTOMER_LIMIT_REACHED`, `410 HOLD_EXPIRED`. Not stored (retrying may succeed or
   the request never reached the key): request-validation `422`, `422 IDEMPOTENCY_KEY_REUSED`,
-  `409 REQUEST_IN_PROGRESS`, `429 RATE_LIMITED`, `403 ADMISSION_REQUIRED`, and `5xx`. In DB mode these
+  `409 REQUEST_IN_PROGRESS`, `409 SALE_NOT_LIVE`, `409 RESERVATION_CONFLICT`, `429 RATE_LIMITED`, `403 ADMISSION_REQUIRED`, and `5xx`. In DB mode these
   roll back with the transaction; in lease mode the IN_PROGRESS row is deleted so the client can retry at once.
 - Same key + same hash + COMPLETED → replay stored response.
 - Same key + same hash + IN_PROGRESS with a live lease → `409 REQUEST_IN_PROGRESS`.
 - Same key + different hash → `422 IDEMPOTENCY_KEY_REUSED`.
+- `expiry_worker` deletes keys older than 24 h. See ADR-0003.
 - Inbound payment webhooks are deduped separately via `processed_webhooks`.
 
 ### 8.6 Waiting room
@@ -527,7 +529,7 @@ Scope tiers: **Core = Phases 0–6** · **Stand-out = Phases 7–9** · **Stretc
 - **Done when:** integration tests cover reserve → expire → stock returns, and ledger replay matches counters.
 
 ### Phase 4 — Idempotency
-- `idempotency_keys` table + service, applied to reserve and checkout: same-transaction mode for DB-strategy
+- `idempotency_keys` table + service, applied to reserve (checkout arrives in Phase 5): same-transaction mode for DB-strategy
   reserve, IN_PROGRESS + 30s lease with takeover for the rest (Section 8.5).
 - **Done when:** tests prove duplicate concurrent requests with the same key create exactly one reservation,
   key reuse with a different body returns 422, two customers using the same key don't collide, and an

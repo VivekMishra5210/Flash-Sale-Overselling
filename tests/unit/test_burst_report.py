@@ -1,8 +1,7 @@
 import uuid
-from collections import Counter
 
 from app.schemas.admin import InvariantsResponse, RuntimeConfig, SnapshotOut
-from benchmark.burst import format_report
+from benchmark.burst import Answer, format_report, mixed_answers
 
 
 def render(
@@ -31,6 +30,8 @@ def render(
             ledger_available=0,
             ledger_held=100,
             ledger_sold=0,
+            stored_successes=reservations,
+            stored_successes_matched=reservations,
             promised_units=reservations,
             oversold_units=50,
         ),
@@ -53,7 +54,12 @@ def render(
             )
         }
     )
-    report = format_report(200, Counter(outcomes), 1.5, before, after)
+    answers = [
+        [Answer(outcome, str(uuid.uuid4()) if outcome == "201" else None)]
+        for outcome, count in outcomes.items()
+        for _ in range(count)
+    ]
+    report = format_report(answers, 1.5, before, after)
     return [" ".join(line.split()) for line in report.splitlines()]
 
 
@@ -69,7 +75,7 @@ def test_report_separates_conflicts_from_other_errors() -> None:
     )
     for expected in (
         "units 100",
-        "requests sent 200",
+        "requests sent 200 (each 1x)",
         "201 Created 150",
         "409 SOLD_OUT 30",
         "409 CUSTOMER_LIMIT_REACHED 5",
@@ -91,7 +97,7 @@ def test_report_separates_conflicts_from_other_errors() -> None:
 def test_report_shows_delay_and_count_mismatch() -> None:
     lines = render({"201": 149}, delay_ms=50)
     assert "NAIVE_RACE_DELAY_MS ON (50 ms)" in lines
-    assert "NOTE: 149 clients got a 201 but 150 reservations exist." in lines
+    assert "NOTE: the 201 answers name 149 reservations but 150 exist." in lines
 
 
 def test_report_counts_only_this_bursts_retries() -> None:
@@ -103,3 +109,11 @@ def test_report_counts_only_this_bursts_retries() -> None:
     )
     for expected in ("409 RESERVATION_CONFLICT 4", "version conflicts 30", "retries 26"):
         assert expected in lines
+
+
+def test_copies_of_a_request_must_agree() -> None:
+    first, second = Answer("201", "r1"), Answer("201", "r2")
+    replay = Answer("201", "r1", replayed=True)
+    sold_out, conflict = Answer("409 SOLD_OUT"), Answer("409 RESERVATION_CONFLICT")
+    assert mixed_answers([[first, replay], [sold_out, sold_out], [conflict, second]]) == 0
+    assert mixed_answers([[first, second], [first, sold_out]]) == 2

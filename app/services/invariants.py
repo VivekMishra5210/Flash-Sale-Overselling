@@ -9,11 +9,12 @@ import uuid
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sqlalchemy import ColumnElement, func, select, true
+from sqlalchemy import ColumnElement, Uuid, cast, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from app.db.models import (
+    IdempotencyKey,
     Inventory,
     InventoryLedger,
     Reservation,
@@ -53,6 +54,10 @@ class SaleSnapshot:
     ledger_available: int
     ledger_held: int
     ledger_sold: int
+    # Idempotency keys that stored a 201, and how many different reservations of the same customer
+    # they name:
+    stored_successes: int
+    stored_successes_matched: int
 
     @property
     def promised_units(self) -> int:
@@ -119,7 +124,15 @@ def evaluate(s: SaleSnapshot) -> list[InvariantCheck]:
             s.customers_over_limit == 0,
             f"{s.customers_over_limit} customers above the limit of {s.per_customer_limit}",
         ),
-        not_checked("I7", "Idempotency", "idempotency keys arrive in Phase 4"),
+        # Only what the data can show. That a repeated request has no further effect is proven by
+        # tests/concurrency/test_idempotency.py.
+        check(
+            "I7",
+            "Idempotency",
+            s.stored_successes == s.stored_successes_matched,
+            f"{s.stored_successes} stored 201 answers name {s.stored_successes_matched} different "
+            f"existing reservations",
+        ),
     ]
 
 
@@ -157,6 +170,22 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
         .where(InventoryLedger.sale_id == sale_id)
         .subquery()
     )
+    # The reserve endpoint is the only one that stores answers so far.
+    stored = (
+        select(
+            func.count().label("stored_successes"),
+            func.count(Reservation.id.distinct()).label("stored_successes_matched"),
+        )
+        .select_from(IdempotencyKey)
+        .outerjoin(
+            Reservation,
+            (Reservation.id == cast(IdempotencyKey.response_body["id"].astext, Uuid))
+            & (Reservation.sale_id == IdempotencyKey.sale_id)
+            & (Reservation.customer_id == IdempotencyKey.customer_id),
+        )
+        .where(IdempotencyKey.sale_id == sale_id, IdempotencyKey.response_code == 201)
+        .subquery()
+    )
     over_limit = (
         select(func.count())
         .select_from(per_customer)
@@ -180,10 +209,13 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
             ledger.c.ledger_available,
             ledger.c.ledger_held,
             ledger.c.ledger_sold,
+            stored.c.stored_successes,
+            stored.c.stored_successes_matched,
         )
         .join(Inventory, Inventory.sale_id == Sale.id)
         .join(totals, true())
         .join(ledger, true())
+        .join(stored, true())
         .where(Sale.id == sale_id)
     )
     async with session.begin():
