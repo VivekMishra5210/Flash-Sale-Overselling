@@ -12,6 +12,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.deps import Resources
 from app.config import Settings
 from app.core.security import hmac_sha256_hex
 from app.db.models import Order, OutboxEvent, Payment, Reservation
@@ -23,6 +24,7 @@ from app.services.payments.base import (
     PaymentProviderError,
 )
 from app.services.payments.mock import MockProvider
+from app.strategies.base import InventoryStrategy
 from mock_payment.main import MockSettings, create_mock_app
 
 WEBHOOK_SECRET = "test-webhook-secret"
@@ -166,3 +168,12 @@ async def all_webhooks_delivered(provider: httpx.AsyncClient, timeout_s: float =
             return
         await asyncio.sleep(0.02)
     raise TimeoutError("webhooks still pending")
+
+
+def strategy_of(shop: httpx.AsyncClient) -> InventoryStrategy:
+    """The strategy object inside an API started by `shop_and_provider`."""
+    transport = shop._transport
+    assert isinstance(transport, httpx.ASGITransport)
+    resources = transport.app.state.resources  # type: ignore[attr-defined]
+    assert isinstance(resources, Resources)
+    return resources.strategy
