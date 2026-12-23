@@ -88,7 +88,8 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 - Config only via env vars in `app/config.py`; document every variable in `.env.example`.
 - Money = integer paise; time = UTC `timestamptz`; IDs = UUID4; `tenant_id` on tenant-owned tables from day one.
 - Every inventory counter change happens in the same transaction as its ledger row (DB strategies).
-- Lock order everywhere: reservation → inventory → sale (ADR-0005).
+- Lock order everywhere: idempotency key → reservation → inventory → sale (ADR-0003, ADR-0005).
+- A final "no" that must be replayed is a `Rejection`; any other `AppError` rolls back and is not stored (ADR-0003).
 - Time is compared with the database clock (`now()`), never a container clock. A hold is expired once `expires_at <= now()`; use `hold_is_live()` / `hold_is_overdue()`, not the bare status.
 - State change + outbox row in one transaction.
 - Transaction boundaries are explicit and visible in service code.
@@ -132,10 +133,10 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 Written:
 - 0001: Inventory strategies behind one interface; the service owns the transaction; why the limit check is safe (`0001-inventory-strategy-pattern.md`)
 - 0005: Hold lifecycle, lock order, ledger opening balance (`0005-hold-lifecycle-and-ledger.md`)
+- 0003: Idempotency: same transaction where possible, a lease where not (`0003-idempotency.md`)
 
 Planned:
 - 0002: `redis_lua`: Redis owns hold state during a live sale; AOF durability trade-off (with measured data)
-- 0003: Idempotency design (two modes, lease + takeover)
 - 0004: Late-payment handling
 
 Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
@@ -172,6 +173,19 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D28 (2026-12-23) `SALE_NOT_LIVE` is not stored as an idempotent outcome: a retry may succeed. → ADR-0003
 - D29 (2026-12-23) `expiry_worker` deletes idempotency keys older than 24 h, about once a minute, in small batches. → ADR-0003
 - D30 (2026-12-23) `idempotency_keys` has a `sale_id` column, for the admin reset and the I7 check. → ADR-0003
+- D31 (2026-12-23, by Claude) If the sale is already `SOLD_OUT`, a new key is stored with that answer in one `INSERT`; kept
+  because it measurably reduced the cost of storing rejections. → ADR-0003
+- D32 (2026-12-23, by Claude) `locked_until` doubles as the lease's proof of ownership; the final transaction locks and checks
+  the key before it changes anything. → ADR-0003
+- D33 (2026-12-23, by Claude) Key cleanup runs in its own loop inside `expiry_worker`, 500 keys per transaction. → ADR-0003
+
+Phase 4 notes (small, reversible; no ADR):
+- PostgreSQL's locking matched the plan (step 41), so no design decision had to change.
+- The lease length (30 s) is a constant (`LEASE` in `app/services/idempotency.py`); make it a setting only if Phase 5 needs it.
+- Phase 5: the I7 query treats every stored `201` as a reservation; checkout answers need their own condition. Check that work
+  done under a lease is safe to repeat.
+- Duplicate-request tests use a customer limit above 1; with a limit of 1 the limit hides a broken key check.
+- `make burst ARGS="--duplicates 3"` sends every request three times at once.
 
 Phase 3 notes (small, reversible; no ADR):
 - `make seed` prints the API key once; `uv run python -m scripts.seed --rotate-key` replaces a lost one.
