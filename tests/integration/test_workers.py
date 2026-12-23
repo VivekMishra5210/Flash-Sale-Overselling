@@ -14,7 +14,14 @@ from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.db.models import Inventory, Reservation, ReservationStatus, Sale, SaleStatus
+from app.db.models import (
+    IdempotencyKey,
+    Inventory,
+    Reservation,
+    ReservationStatus,
+    Sale,
+    SaleStatus,
+)
 from app.strategies.atomic import AtomicStrategy
 from app.strategies.naive import NaiveStrategy
 from tests.concurrency.helpers import (
@@ -28,7 +35,7 @@ from tests.concurrency.helpers import (
 )
 from tests.conftest import SaleFactory
 from workers import expiry_worker, sale_scheduler
-from workers.common import WorkerContext, run_loop
+from workers.common import WorkerContext, run_jobs, run_loop
 
 Sessions = async_sessionmaker[AsyncSession]
 
@@ -252,5 +259,103 @@ async def test_idle_scheduler_stops_on_sigterm(settings: Settings) -> None:
     async with worker_process(settings, "workers.sale_scheduler") as process:
         await asyncio.sleep(2)  # past start-up, inside the pause between ticks
         assert process.returncode is None
+        process.send_signal(signal.SIGTERM)
+        assert await asyncio.wait_for(process.wait(), timeout=5) == 0
+
+
+async def age_key(
+    sessions: Sessions, sale_id: uuid.UUID, key: str, hours: int, lease_s: int | None = None
+) -> None:
+    """Make a stored key `hours` old; with `lease_s`, also turn it into an unfinished request."""
+    unfinished = {
+        "status": "IN_PROGRESS",
+        "locked_until": func.now() + timedelta(seconds=lease_s or 0),
+        "response_code": None,
+        "response_body": None,
+    }
+    async with sessions() as session, session.begin():
+        await session.execute(
+            update(IdempotencyKey)
+            .where(IdempotencyKey.sale_id == sale_id, IdempotencyKey.key == key)
+            .values(
+                created_at=func.now() - timedelta(hours=hours),
+                **({} if lease_s is None else unfinished),
+            )
+        )
+
+
+async def keys(sessions: Sessions, sale_id: uuid.UUID) -> set[str]:
+    async with sessions() as session:
+        return set(
+            await session.scalars(
+                select(IdempotencyKey.key).where(IdempotencyKey.sale_id == sale_id)
+            )
+        )
+
+
+async def test_cleanup_deletes_only_old_unused_keys(
+    sessionmaker: Sessions,
+    make_sale: SaleFactory,
+    context: WorkerContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(expiry_worker, "KEYS_PER_TRANSACTION", 2)  # so it needs several batches
+    sale_id = await make_sale(per_customer_limit=10)
+    names = ["old1", "old2", "old3", "young", "locked", "live-lease", "dead-lease"]
+    for name in names:
+        assert await attempt(sessionmaker, context.strategy, sale_id, "a", key=name) == "RESERVED"
+    for name in ("old1", "old2", "old3", "locked"):
+        await age_key(sessionmaker, sale_id, name, hours=25)
+    await age_key(sessionmaker, sale_id, "young", hours=23)
+    await age_key(sessionmaker, sale_id, "live-lease", hours=25, lease_s=20)
+    await age_key(sessionmaker, sale_id, "dead-lease", hours=25, lease_s=-1)
+
+    async with sessionmaker() as other, other.begin():
+        await other.execute(
+            select(IdempotencyKey).where(IdempotencyKey.key == "locked").with_for_update()
+        )
+        await asyncio.wait_for(expiry_worker.delete_old_keys(context), timeout=5)  # does not wait
+    assert await keys(sessionmaker, sale_id) == {"young", "locked", "live-lease"}
+
+    # A forgotten key is a new request; a remembered one is not.
+    before = (await report_for(sessionmaker, sale_id)).snapshot.reservations
+    for name in ("old1", "young"):
+        assert await attempt(sessionmaker, context.strategy, sale_id, "a", key=name) == "RESERVED"
+    assert (await report_for(sessionmaker, sale_id)).snapshot.reservations == before + 1
+
+
+async def test_failing_cleanup_does_not_stop_expiry(
+    sessionmaker: Sessions, make_sale: SaleFactory, context: WorkerContext
+) -> None:
+    sale_id = await make_sale()
+    await hold(sessionmaker, context.strategy, sale_id, "a")
+    await make_overdue(sessionmaker, sale_id=sale_id)
+    failures = 0
+
+    async def broken_cleanup(_: WorkerContext) -> None:
+        nonlocal failures
+        failures += 1
+        raise RuntimeError("cleanup is broken")
+
+    async def expire_after_the_failure(context: WorkerContext) -> None:
+        if failures:
+            await expiry_worker.tick(context)
+            context.stop.set()
+
+    jobs = [(broken_cleanup, lambda _: 10), (expire_after_the_failure, lambda _: 10)]
+    await asyncio.wait_for(run_jobs(context, jobs), timeout=5)
+    assert (await report_for(sessionmaker, sale_id)).snapshot.held_units == 0
+
+
+async def test_expiry_worker_process_deletes_old_keys(
+    settings: Settings, sessionmaker: Sessions, make_sale: SaleFactory
+) -> None:
+    sale_id = await make_sale()
+    assert await attempt(sessionmaker, AtomicStrategy(), sale_id, "a", key="old") == "RESERVED"
+    await age_key(sessionmaker, sale_id, "old", hours=25)
+    async with worker_process(settings, "workers.expiry_worker") as process:
+        async with asyncio.timeout(20):
+            while await keys(sessionmaker, sale_id):  # noqa: ASYNC110 (another process does it)
+                await asyncio.sleep(0.05)
         process.send_signal(signal.SIGTERM)
         assert await asyncio.wait_for(process.wait(), timeout=5) == 0

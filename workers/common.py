@@ -7,7 +7,7 @@ process exits with code 0.
 
 import asyncio
 import signal
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 import structlog
@@ -33,6 +33,8 @@ class WorkerContext:
 
 
 Tick = Callable[[WorkerContext], Awaitable[None]]
+# A tick and how to read its interval (ms) from the settings.
+Job = tuple[Tick, Callable[[Settings], int]]
 
 
 async def run_loop(context: WorkerContext, tick: Tick, interval_s: float) -> None:
@@ -52,7 +54,14 @@ async def run_loop(context: WorkerContext, tick: Tick, interval_s: float) -> Non
             pass
 
 
-async def _run(name: str, tick: Tick, interval_ms: Callable[[Settings], int]) -> None:
+async def run_jobs(context: WorkerContext, jobs: Sequence[Job]) -> None:
+    """Each job has its own loop, so one that keeps failing does not delay the others."""
+    async with asyncio.TaskGroup() as group:
+        for tick, interval_ms in jobs:
+            group.create_task(run_loop(context, tick, interval_ms(context.settings) / 1000))
+
+
+async def _run(name: str, jobs: Sequence[Job]) -> None:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
     structlog.contextvars.bind_contextvars(worker=name)
@@ -61,15 +70,17 @@ async def _run(name: str, tick: Tick, interval_ms: Callable[[Settings], int]) ->
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, stop.set)
 
-    engine = create_engine(settings.database_url, pool_size=1)  # one transaction at a time
+    engine = create_engine(
+        settings.database_url, pool_size=1
+    )  # one transaction at a time, shared by the jobs
     context = WorkerContext(settings, create_sessionmaker(engine), create_strategy(settings), stop)
     logger.info("startup", strategy=settings.inventory_strategy)
     try:
-        await run_loop(context, tick, interval_ms(settings) / 1000)
+        await run_jobs(context, jobs)
     finally:
         await engine.dispose()
         logger.info("shutdown")
 
 
-def main(name: str, tick: Tick, interval_ms: Callable[[Settings], int]) -> None:
-    asyncio.run(_run(name, tick, interval_ms))
+def main(name: str, *jobs: Job) -> None:
+    asyncio.run(_run(name, jobs))

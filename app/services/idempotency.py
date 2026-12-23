@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -175,6 +175,33 @@ async def abandon_lease(session: AsyncSession, lease: Lease) -> None:
     at once instead of when the lease runs out. Does nothing if another request has taken over."""
     async with session.begin():
         await session.execute(delete(IdempotencyKey).where(*_owned(lease)))
+
+
+async def delete_old_keys(session: AsyncSession, older_than: timedelta, limit: int) -> int:
+    """Inside the caller's transaction: delete up to `limit` keys; return how many. Never deletes a
+    live lease, and skips rows that are in use."""
+    primary_key = (IdempotencyKey.tenant_id, IdempotencyKey.customer_id, IdempotencyKey.key)
+    old = (
+        select(*primary_key)
+        .where(
+            IdempotencyKey.created_at < func.now() - older_than,
+            or_(
+                IdempotencyKey.status == IdempotencyStatus.COMPLETED,
+                IdempotencyKey.locked_until <= func.now(),
+            ),
+        )
+        .order_by(IdempotencyKey.created_at)
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+        .cte("old")
+    )
+    deleted = await session.execute(
+        delete(IdempotencyKey)
+        .where(tuple_(*primary_key).in_(select(old)))
+        .returning(IdempotencyKey.key)
+        .execution_options(synchronize_session=False)
+    )
+    return len(deleted.all())
 
 
 async def _run_and_store(

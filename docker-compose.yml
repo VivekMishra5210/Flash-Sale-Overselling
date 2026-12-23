@@ -79,6 +79,8 @@ services:
       <<: *app-env
       EXPIRY_INTERVAL_MS: ${EXPIRY_INTERVAL_MS:-1000}
       EXPIRY_BATCH_SIZE: ${EXPIRY_BATCH_SIZE:-100}
+      IDEMPOTENCY_RETENTION_HOURS: ${IDEMPOTENCY_RETENTION_HOURS:-24}
+      IDEMPOTENCY_CLEANUP_INTERVAL_MS: ${IDEMPOTENCY_CLEANUP_INTERVAL_MS:-60000}
     depends_on:
       postgres:
         condition: service_healthy
