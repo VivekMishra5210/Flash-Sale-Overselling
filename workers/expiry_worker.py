@@ -1,21 +1,23 @@
-"""Returns the stock of expired holds, and deletes old idempotency keys.
+"""Returns the stock of expired holds, closes orders that were not paid in time, and deletes old
+idempotency keys.
 Run with: python -m workers.expiry_worker
 
 Nothing depends on how soon it runs: an overdue hold is already treated as expired wherever it is
-read. Until this worker gets to it, its units are just not for sale. A key deleted late is only
-remembered longer. Safe to run several times.
+read. Until this worker gets to it, its units are just not for sale, and its unpaid order still says
+PENDING_PAYMENT. A key deleted late is only remembered longer. Safe to run several times.
 """
 
 from datetime import timedelta
 
 import structlog
 
-from app.services import idempotency
+from app.services import idempotency, orders
 from workers.common import WorkerContext, main
 
 logger = structlog.stdlib.get_logger(__name__)
 
 KEYS_PER_TRANSACTION = 500
+ORDERS_PER_TRANSACTION = 500
 
 
 async def tick(context: WorkerContext) -> None:
@@ -43,6 +45,15 @@ async def tick(context: WorkerContext) -> None:
         sale_ids = unfinished
 
 
+async def fail_unpaid_orders(context: WorkerContext) -> None:
+    failed = ORDERS_PER_TRANSACTION
+    while failed == ORDERS_PER_TRANSACTION and not context.stop.is_set():
+        async with context.sessionmaker() as session, session.begin():
+            failed = await orders.fail_unpaid_orders(session, ORDERS_PER_TRANSACTION)
+        if failed:
+            logger.info("unpaid_orders_failed", count=failed)
+
+
 async def delete_old_keys(context: WorkerContext) -> None:
     retention = timedelta(hours=context.settings.idempotency_retention_hours)
     deleted = KEYS_PER_TRANSACTION
@@ -58,5 +69,6 @@ if __name__ == "__main__":
     main(
         "expiry_worker",
         (tick, lambda settings: settings.expiry_interval_ms),
+        (fail_unpaid_orders, lambda settings: settings.expiry_interval_ms),
         (delete_old_keys, lambda settings: settings.idempotency_cleanup_interval_ms),
     )

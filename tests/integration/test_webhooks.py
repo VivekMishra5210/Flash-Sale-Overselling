@@ -77,6 +77,22 @@ async def test_failed_attempt_leaves_everything_open_for_a_retry(
     await assert_invariants(shop, sale_id, reservations=1)
 
 
+async def test_repeated_event_does_not_touch_the_payment(
+    shop: AsyncClient, sessionmaker: Sessions, make_sale: SaleFactory
+) -> None:
+    order = await ordered(shop, await make_sale())
+    changed = []
+    for _ in range(2):
+        assert await send_webhook(shop, order, "failed", payment_id="p4", event_id="e4") == 204
+        async with sessionmaker() as session:
+            changed.append(
+                await session.scalar(
+                    select(Payment.updated_at).where(Payment.provider_payment_id == "p4")
+                )
+            )
+    assert changed[0] == changed[1]
+
+
 async def test_second_captured_payment_is_refunded(
     shop: AsyncClient, sessionmaker: Sessions, make_sale: SaleFactory
 ) -> None:

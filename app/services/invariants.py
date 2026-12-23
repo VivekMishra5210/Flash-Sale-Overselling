@@ -18,6 +18,9 @@ from app.db.models import (
     Inventory,
     InventoryLedger,
     Order,
+    OrderStatus,
+    Payment,
+    PaymentStatus,
     Reservation,
     ReservationStatus,
     Sale,
@@ -28,7 +31,6 @@ from app.db.models import (
 class CheckStatus(StrEnum):
     PASS = "pass"
     FAIL = "fail"
-    NOT_CHECKED = "not_checked"
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,7 +52,13 @@ class SaleSnapshot:
     reservations: int  # rows of any status
     held_units: int
     confirmed_units: int
+    confirmed_reservations: int
     customers_over_limit: int  # overdue holds do not count
+    # From orders and payments. `matched`: with a CONFIRMED reservation of the same
+    # customer and exactly one captured payment, of the order's amount.
+    paid_orders: int
+    paid_orders_matched: int
+    captured_payments: int
     # Sums of the sale's inventory_ledger deltas:
     ledger_available: int
     ledger_held: int
@@ -81,16 +89,12 @@ class InvariantReport:
 
     @property
     def ok(self) -> bool:
-        """No check failed. Checks that are not implemented yet do not count as passing."""
-        return all(check.status is not CheckStatus.FAIL for check in self.checks)
+        return all(check.status is CheckStatus.PASS for check in self.checks)
 
 
 def evaluate(s: SaleSnapshot) -> list[InvariantCheck]:
     def check(id_: str, name: str, passed: bool, detail: str) -> InvariantCheck:
         return InvariantCheck(id_, name, CheckStatus.PASS if passed else CheckStatus.FAIL, detail)
-
-    def not_checked(id_: str, name: str, why: str) -> InvariantCheck:
-        return InvariantCheck(id_, name, CheckStatus.NOT_CHECKED, why)
 
     row_sum = s.available + s.held + s.sold
     return [
@@ -115,7 +119,20 @@ def evaluate(s: SaleSnapshot) -> list[InvariantCheck]:
             min(s.available, s.held, s.sold) >= 0,
             f"available {s.available}, held {s.held}, sold {s.sold}",
         ),
-        not_checked("I4", "One-to-one", "orders and payments arrive in Phase 5"),
+        # The database itself refuses a second order for a reservation and a second captured payment
+        # for an order. This checks the rest: who has paid has the units, and the other way round.
+        check(
+            "I4",
+            "One-to-one",
+            s.paid_orders
+            == s.paid_orders_matched
+            == s.confirmed_reservations
+            == s.captured_payments,
+            f"{s.paid_orders} paid orders, {s.paid_orders_matched} of them with a confirmed "
+            f"reservation and one captured payment of the right amount; "
+            f"{s.confirmed_reservations} confirmed reservations, "
+            f"{s.captured_payments} captured payments",
+        ),
         check(
             "I5",
             "Ledger matches state",
@@ -160,6 +177,9 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
             func.count().label("reservations"),
             units(ReservationStatus.HELD).label("held_units"),
             units(ReservationStatus.CONFIRMED).label("confirmed_units"),
+            func.count()
+            .filter(Reservation.status == ReservationStatus.CONFIRMED)
+            .label("confirmed_reservations"),
         )
         .where(Reservation.sale_id == sale_id)
         .subquery()
@@ -210,6 +230,38 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
         .where(IdempotencyKey.sale_id == sale_id, IdempotencyKey.response_code == 201, is_checkout)
         .subquery()
     )
+    captured = (
+        select(
+            Payment.order_id,
+            func.count().label("payments"),
+            func.sum(Payment.amount_paise).label("amount_paise"),
+        )
+        .join(Order, Order.id == Payment.order_id)
+        .where(Order.sale_id == sale_id, Payment.status == PaymentStatus.CAPTURED)
+        .group_by(Payment.order_id)
+        .subquery()
+    )
+    is_paid = Order.status == OrderStatus.PAID
+    paid = (
+        select(
+            func.count().filter(is_paid).label("paid_orders"),
+            func.count()
+            .filter(
+                is_paid,
+                Reservation.status == ReservationStatus.CONFIRMED,
+                Reservation.customer_id == Order.customer_id,
+                captured.c.payments == 1,
+                captured.c.amount_paise == Order.amount_paise,
+            )
+            .label("paid_orders_matched"),
+            func.coalesce(func.sum(captured.c.payments), 0).label("captured_payments"),
+        )
+        .select_from(Order)
+        .join(Reservation, Reservation.id == Order.reservation_id)
+        .outerjoin(captured, captured.c.order_id == Order.id)
+        .where(Order.sale_id == sale_id)
+        .subquery()
+    )
     over_limit = (
         select(func.count())
         .select_from(per_customer)
@@ -229,6 +281,10 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
             totals.c.reservations,
             totals.c.held_units,
             totals.c.confirmed_units,
+            totals.c.confirmed_reservations,
+            paid.c.paid_orders,
+            paid.c.paid_orders_matched,
+            paid.c.captured_payments,
             over_limit.label("customers_over_limit"),
             ledger.c.ledger_available,
             ledger.c.ledger_held,
@@ -243,6 +299,7 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
         .join(ledger, true())
         .join(stored, true())
         .join(checkouts, true())
+        .join(paid, true())
         .where(Sale.id == sale_id)
     )
     async with session.begin():
