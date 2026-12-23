@@ -1,18 +1,25 @@
 """Idempotency keys: the same request with the same key gets the same answer (plan 8.5, ADR-0003).
 
-Used inside the caller's transaction: the key, the state change and the stored answer commit
-together or not at all. There is never a key without a result, or a result without its key.
+Two modes:
+- `run_in_transaction`: the key, the state change and the stored answer commit together or not at
+  all. For work that is only database statements.
+- `acquire_lease` ... `complete_lease`: for work that includes something a transaction cannot undo,
+  such as calling a payment provider. The key is committed first, as IN_PROGRESS with a lease. If
+  the owner dies, the lease runs out and a repeated request takes over, so everything done under a
+  lease must be safe to do again. No endpoint uses this before Phase 5 (checkout).
 """
 
 import hashlib
 import json
+import math
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +27,7 @@ from app.core.errors import AppError, Rejection
 from app.db.models import IdempotencyKey, IdempotencyStatus
 
 REPLAYED_HEADER = "Idempotency-Replayed"
+LEASE = timedelta(seconds=30)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +55,14 @@ class Outcome:
                 headers={REPLAYED_HEADER: "true"} if self.replayed else None,
                 **self.body,
             )
+
+
+@dataclass(frozen=True, slots=True)
+class Lease:
+    request: IdempotentRequest
+    # Also proves ownership: a takeover always sets a later time, so a former owner's value no
+    # longer matches.
+    locked_until: datetime
 
 
 def hash_request(method: str, path: str, body: dict[str, Any]) -> str:
@@ -93,6 +109,80 @@ async def run_in_transaction(
         return await _stored_outcome(session, request)
     if known:
         return known
+    return await _run_and_store(session, request, success_code, operation)
+
+
+async def acquire_lease(session: AsyncSession, request: IdempotentRequest) -> Lease | Outcome:
+    """In its own short transaction: the right to do the work, or the stored answer.
+
+    Takes over a lease that has run out. Raises REQUEST_IN_PROGRESS while another request's lease
+    is live."""
+    async with session.begin():
+        locked_until = await session.scalar(
+            insert(IdempotencyKey)
+            .values(
+                tenant_id=request.tenant_id,
+                customer_id=request.customer_id,
+                key=request.key,
+                sale_id=request.sale_id,
+                request_hash=request.request_hash,
+                status=IdempotencyStatus.IN_PROGRESS,
+                locked_until=func.now() + LEASE,
+            )
+            .on_conflict_do_nothing()
+            .returning(IdempotencyKey.locked_until)
+        )
+        if locked_until is None:
+            # Of several requests that wait for this row, Postgres lets one match: the others check
+            # the condition again, against the renewed lease.
+            locked_until = await session.scalar(
+                update(IdempotencyKey)
+                .where(
+                    *_is(request),
+                    IdempotencyKey.request_hash == request.request_hash,
+                    IdempotencyKey.status == IdempotencyStatus.IN_PROGRESS,
+                    IdempotencyKey.locked_until <= func.now(),
+                )
+                .values(locked_until=func.now() + LEASE)
+                .returning(IdempotencyKey.locked_until)
+            )
+        if locked_until is None:
+            return await _stored_outcome(session, request)
+    return Lease(request, locked_until)
+
+
+async def complete_lease(
+    session: AsyncSession,
+    lease: Lease,
+    success_code: int,
+    operation: Callable[[], Awaitable[BaseModel]],
+) -> Outcome:
+    """Inside the caller's open transaction: make the state change and store its answer.
+
+    Raises REQUEST_IN_PROGRESS, before `operation` runs, if another request has taken over. A lease
+    that ran out without a takeover is still ours. The row lock keeps it so until the commit, and
+    taking it first follows the lock order (key -> reservation -> inventory -> sale)."""
+    owned = await session.scalar(
+        select(IdempotencyKey.key).where(*_owned(lease)).with_for_update(key_share=True)
+    )
+    if owned is None:
+        raise _in_progress()
+    return await _run_and_store(session, lease.request, success_code, operation)
+
+
+async def abandon_lease(session: AsyncSession, lease: Lease) -> None:
+    """In its own transaction, after an error that is not a final answer: lets the client try again
+    at once instead of when the lease runs out. Does nothing if another request has taken over."""
+    async with session.begin():
+        await session.execute(delete(IdempotencyKey).where(*_owned(lease)))
+
+
+async def _run_and_store(
+    session: AsyncSession,
+    request: IdempotentRequest,
+    success_code: int,
+    operation: Callable[[], Awaitable[BaseModel]],
+) -> Outcome:
     try:
         outcome = Outcome(success_code, (await operation()).model_dump(mode="json"), False)
     except Rejection as exc:
@@ -112,6 +202,7 @@ async def run_in_transaction(
 
 async def _stored_outcome(session: AsyncSession, request: IdempotentRequest) -> Outcome:
     """The answer to an earlier request with this key, or an error if there is none to give."""
+    seconds_left = func.extract("epoch", IdempotencyKey.locked_until - func.now())
     row = (
         await session.execute(
             select(
@@ -119,6 +210,7 @@ async def _stored_outcome(session: AsyncSession, request: IdempotentRequest) -> 
                 IdempotencyKey.status,
                 IdempotencyKey.response_code,
                 IdempotencyKey.response_body,
+                seconds_left.label("seconds_left"),
             ).where(*_is(request))
         )
     ).one_or_none()
@@ -130,15 +222,22 @@ async def _stored_outcome(session: AsyncSession, request: IdempotentRequest) -> 
             detail="This key was used for a different request. Use a new key for a new request.",
         )
     # No row: it was deleted after our INSERT ran into it. The client's retry starts fresh.
-    if row is None or row.status != IdempotencyStatus.COMPLETED:
-        raise AppError(
-            code="REQUEST_IN_PROGRESS",
-            status=409,
-            title="Request in progress",
-            detail="A request with this key is still being processed; try again shortly.",
-            extensions={"retryable": True},
-        )
+    if row is None:
+        raise _in_progress()
+    if row.status != IdempotencyStatus.COMPLETED:
+        raise _in_progress(math.ceil(row.seconds_left))
     return Outcome(row.response_code, row.response_body, replayed=True)
+
+
+def _in_progress(retry_after_s: int = 1) -> AppError:
+    return AppError(
+        code="REQUEST_IN_PROGRESS",
+        status=409,
+        title="Request in progress",
+        detail="A request with this key is still being processed; try again shortly.",
+        extensions={"retryable": True},
+        headers={"Retry-After": str(max(1, retry_after_s))},
+    )
 
 
 def _rejected(exc: Rejection) -> Outcome:
@@ -157,4 +256,12 @@ def _is(request: IdempotentRequest) -> tuple[Any, ...]:
         IdempotencyKey.tenant_id == request.tenant_id,
         IdempotencyKey.customer_id == request.customer_id,
         IdempotencyKey.key == request.key,
+    )
+
+
+def _owned(lease: Lease) -> tuple[Any, ...]:
+    return (
+        *_is(lease.request),
+        IdempotencyKey.status == IdempotencyStatus.IN_PROGRESS,
+        IdempotencyKey.locked_until == lease.locked_until,
     )
