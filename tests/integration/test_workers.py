@@ -6,8 +6,9 @@ import signal
 import sys
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import func, insert, select, text, update
@@ -17,11 +18,14 @@ from app.config import Settings
 from app.db.models import (
     IdempotencyKey,
     Inventory,
+    Order,
     Reservation,
     ReservationStatus,
     Sale,
     SaleStatus,
 )
+from app.services.checkout import start_checkout
+from app.services.payments.webhooks import apply_event
 from app.strategies.atomic import AtomicStrategy
 from app.strategies.naive import NaiveStrategy
 from tests.concurrency.helpers import (
@@ -34,6 +38,7 @@ from tests.concurrency.helpers import (
     wait_until_blocked,
 )
 from tests.conftest import SaleFactory
+from tests.payments import FakeProvider, captured, order_state
 from workers import expiry_worker, sale_scheduler
 from workers.common import WorkerContext, run_jobs, run_loop
 
@@ -152,20 +157,21 @@ async def test_failing_tick_is_retried_until_stopped(context: WorkerContext) -> 
 
 @asynccontextmanager
 async def worker_process(
-    settings: Settings, module: str, **env: str
+    settings: Settings, module: str, log: Path | None = None, /, **env: str
 ) -> AsyncIterator[asyncio.subprocess.Process]:
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        module,
-        env={
-            **os.environ,
-            "DATABASE_URL": settings.database_url,
-            "INVENTORY_STRATEGY": "atomic",
-            **env,
-        },
-        stderr=asyncio.subprocess.DEVNULL,
-    )
+    with log.open("wb") if log else nullcontext(asyncio.subprocess.DEVNULL) as stderr:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            module,
+            env={
+                **os.environ,
+                "DATABASE_URL": settings.database_url,
+                "INVENTORY_STRATEGY": "atomic",
+                **env,
+            },
+            stderr=stderr,
+        )
     try:
         yield process
     finally:
@@ -359,3 +365,61 @@ async def test_expiry_worker_process_deletes_old_keys(
                 await asyncio.sleep(0.05)
         process.send_signal(signal.SIGTERM)
         assert await asyncio.wait_for(process.wait(), timeout=5) == 0
+
+
+async def test_unpaid_orders_fail_when_their_hold_is_over(
+    sessionmaker: Sessions, make_sale: SaleFactory, context: WorkerContext
+) -> None:
+    async def order_for(sale_id: uuid.UUID) -> str:
+        hold_id = await hold(sessionmaker, context.strategy, sale_id, "a")
+        async with sessionmaker() as session:
+            started = await start_checkout(
+                session,
+                FakeProvider(),
+                reservation_id=hold_id,
+                customer_id="a",
+                idempotency_key="k",
+            )
+        return started.checkout.provider_order_id
+
+    async def pay(order: str) -> None:
+        async with sessionmaker() as session:
+            await apply_event(session, context.strategy, "mock", captured(order))
+
+    async def status(order: str) -> str:
+        return (await order_state(sessionmaker, order)).order
+
+    overdue, live, paid, locked = [await make_sale() for _ in range(4)]
+    orders = {sale_id: await order_for(sale_id) for sale_id in (overdue, live, paid, locked)}
+    await pay(orders[paid])
+    for sale_id in (overdue, paid, locked):
+        await make_overdue(sessionmaker, sale_id=sale_id)
+
+    async with sessionmaker() as webhook, webhook.begin():
+        await webhook.execute(select(Order).where(Order.sale_id == locked).with_for_update())
+        await asyncio.wait_for(expiry_worker.fail_unpaid_orders(context), timeout=5)
+    assert [await status(orders[s]) for s in (overdue, live, paid, locked)] == [
+        "FAILED",
+        "PENDING_PAYMENT",
+        "PAID",
+        "PENDING_PAYMENT",
+    ]
+    await expiry_worker.tick(context)  # the same once the hold is marked EXPIRED
+    await expiry_worker.fail_unpaid_orders(context)
+    assert await status(orders[locked]) == "FAILED"
+    await pay(orders[overdue])  # late, but the units are free
+    assert await status(orders[overdue]) == "PAID"
+    for sale_id in orders:
+        report = await report_for(sessionmaker, sale_id)
+        assert report.ok, report.checks
+
+
+async def test_i4_sees_units_and_money_that_do_not_belong_together(
+    sessionmaker: Sessions, make_sale: SaleFactory, context: WorkerContext
+) -> None:
+    sale_id = await make_sale()
+    hold_id = await hold(sessionmaker, context.strategy, sale_id, "a")
+    async with sessionmaker() as session, session.begin():
+        assert await context.strategy.commit_sale(session, hold_id)  # units without a payment
+    failed = {c.id for c in (await report_for(sessionmaker, sale_id)).checks if c.status == "fail"}
+    assert failed == {"I4"}

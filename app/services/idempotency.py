@@ -6,7 +6,7 @@ Two modes:
 - `acquire_lease` ... `complete_lease`: for work that includes something a transaction cannot undo,
   such as calling a payment provider. The key is committed first, as IN_PROGRESS with a lease. If
   the owner dies, the lease runs out and a repeated request takes over, so everything done under a
-  lease must be safe to do again. No endpoint uses this before Phase 5 (checkout).
+  lease must be safe to do again. Used by checkout.
 """
 
 import hashlib

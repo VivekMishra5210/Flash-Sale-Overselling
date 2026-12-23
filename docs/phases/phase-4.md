@@ -1,6 +1,6 @@
 # Phase 4 — Idempotency (plan)
 
-Status: **built 2026-12-23; all local checks pass; waiting for owner review, push and CI.** The result is at the end. Source: `docs/plan.md` §8.5, §11 Phase 4; decisions D1, D2, D16.
+Status: **complete; merged into `main` (PR #5), CI green (confirmed 2026-12-23).** The result is at the end. Source: `docs/plan.md` §8.5, §11 Phase 4; decisions D1, D2, D16.
 Rules: `CLAUDE.md`.
 
 Goal: a buyer whose connection drops can send the same reserve request again and get the same answer, not a second hold.

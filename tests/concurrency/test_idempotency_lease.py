@@ -1,4 +1,4 @@
-"""The lease mode, called directly: no endpoint uses it before Phase 5.
+"""The lease mode, called directly. Checkout, which uses it, has its own tests.
 
 The work done under a lease is a real reservation, so a request that finishes when it should not
 would show up as a second reservation and a changed counter.

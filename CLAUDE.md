@@ -10,13 +10,16 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 4 (Idempotency), built 2026-12-23 on branch `phase-4-idempotency` (report: `docs/phases/phase-4.md`).
-  Local checks pass and the concurrency suite passed 20 runs. Waiting for: owner review, push, CI green.
+- **Current phase:** Phase 5 (Orders + payments). Plan approved 2026-12-23 (`docs/phases/phase-5.md`); being built
+  by Claude on its own under the Phase 5 exception in section 10. Built, tested and committed (51–59a) on
+  `phase-5-orders-payments`; not pushed. Not done: the manual Razorpay run.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
   Phase 3 (Reservation lifecycle + ledger): merged into `main` (PR #4), CI green (confirmed 2026-12-23).
-- **Next step:** owner reviews and pushes Phase 4 → CI green → owner confirms → Claude presents the Phase 5 plan.
+  Phase 4 (Idempotency): merged into `main` (PR #5), CI green (confirmed 2026-12-23).
+- **Next step:** owner reviews, pushes, does the manual Razorpay run
+  (steps in `docs/phases/phase-5.md`).
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -53,7 +56,8 @@ Every worker is a **separate process/container**, never a thread in the API.
 - `app/services/`: sales, reservations (hold state machine), checkout, ledger, idempotency, waiting_room, rate_limit, outbox, `payments/`
 - `app/observability/metrics.py`: Prometheus metrics
 - `workers/`: sale_scheduler, admitter, expiry_worker, stream_persister, outbox_relay, reconciler (+ `common.py` run loop)
-- `mock_payment/`: separate FastAPI service with latency/failure/duplicate/delayed-webhook knobs
+- `mock_payment/`: separate FastAPI service (port 8001) with latency/failure/duplicate/delayed-webhook knobs (`MOCK_*` env);
+  imports nothing from `app/`
 - `benchmark/`: burst, locustfile, scenarios, run_all, invariant, chaos, report, `results/`
 - `tests/`: `unit/`, `concurrency/`, `integration/`
 - `migrations/`: Alembic · `infra/`: nginx, prometheus, grafana · `scripts/seed.py`
@@ -88,7 +92,9 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 - Config only via env vars in `app/config.py`; document every variable in `.env.example`.
 - Money = integer paise; time = UTC `timestamptz`; IDs = UUID4; `tenant_id` on tenant-owned tables from day one.
 - Every inventory counter change happens in the same transaction as its ledger row (DB strategies).
-- Lock order everywhere: idempotency key → reservation → inventory → sale (ADR-0003, ADR-0005).
+- Lock order everywhere: idempotency key or webhook event → order → reservation → inventory → sale (ADR-0003, 0004, 0005).
+- A webhook is a claim: check it against our order before acting. Captured money ends on a `PAID` order or is marked
+  `REFUND_REQUIRED` with an outbox event; never neither (ADR-0004).
 - A final "no" that must be replayed is a `Rejection`; any other `AppError` rolls back and is not stored (ADR-0003).
 - Time is compared with the database clock (`now()`), never a container clock. A hold is expired once `expires_at <= now()`; use `hold_is_live()` / `hold_is_overdue()`, not the bare status.
 - State change + outbox row in one transaction.
@@ -111,11 +117,13 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 
 ## 10. Hard rules: never
 - Never run git commit, git push, or create/switch branches. The owner does all git operations. At the end of a phase, suggest a commit message and the list of files to commit.
-  - **Exception, Phase 4 only** (owner, 2026-12-23): Claude may commit, and only commit, after each completed step (at most 9)
+  - **Exception, Phase 4 only, now over** (owner, 2026-12-23): Claude may commit, and only commit, after each completed step (at most 9)
     on `phase-4-idempotency`. Never push, merge, switch branches, rebase, amend or force. Message format, exactly:
     `41 - <what this step did>` for step 1, `42 - …` for step 2; a fix to a committed step is a new commit `41a - <fix>`.
     Every commit passes `make lint typecheck test`. Stop only if correctness cannot be guaranteed, or for a new dependency, a
     change outside Phase 4, or anything irreversible: commit what is safe, write the blocker in `docs/phases/phase-4.md`.
+  - **Exception, Phase 5 only** (owner, 2026-12-23): the same rules on branch `phase-5-orders-payments`, messages `51 - …` to `59 - …`,
+    fixes `51a - …`. Stop before the manual Razorpay run.
 - Never write code for a phase that hasn't been approved, and never start the next phase without the owner's confirmation.
 - Never use SQLite, or fake/mock Postgres or Redis, in tests: always real Postgres + Redis. (Mocking the
   *payment provider* is expected: the `mock_payment` service and locally signed fake webhooks.)
@@ -134,10 +142,10 @@ Written:
 - 0001: Inventory strategies behind one interface; the service owns the transaction; why the limit check is safe (`0001-inventory-strategy-pattern.md`)
 - 0005: Hold lifecycle, lock order, ledger opening balance (`0005-hold-lifecycle-and-ledger.md`)
 - 0003: Idempotency: same transaction where possible, a lease where not (`0003-idempotency.md`)
+- 0004: Payments: webhooks as claims, late payments, refunds (`0004-late-payments.md`)
 
 Planned:
 - 0002: `redis_lua`: Redis owns hold state during a live sale; AOF durability trade-off (with measured data)
-- 0004: Late-payment handling
 
 Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D1 Idempotency keys scoped by (tenant_id, customer_id, key).
@@ -178,12 +186,32 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D32 (2026-12-23, by Claude) `locked_until` doubles as the lease's proof of ownership; the final transaction locks and checks
   the key before it changes anything. → ADR-0003
 - D33 (2026-12-23, by Claude) Key cleanup runs in its own loop inside `expiry_worker`, 500 keys per transaction. → ADR-0003
+- D34 (2026-12-23) A failed payment attempt keeps the order open and the hold in place until the hold expires. → ADR-0004
+- D35 (2026-12-23) The provider order id lives on `orders`; `payments` has one row per attempt; a partial unique index allows
+  one `CAPTURED` payment per order. → ADR-0004
+- D36 (2026-12-23) A small checkout page for the manual Razorpay run, served only when `ENVIRONMENT=dev`; key id only.
+- D37 (2026-12-23, by Claude) A late payment gets a new reservation and the order points to it. Losing to contention answers `503`, so
+  the provider repeats the event; it is never a reason to refund. → ADR-0004
+- D38 (2026-12-23, by Claude) An order in `REFUND_REQUIRED` is final: later payments are marked for refund too, and checkout answers
+  `409 ORDER_NOT_PAYABLE`. → ADR-0004
+- D39 (2026-12-23, by Claude) Webhook for an unknown provider order → `404` and an error log; for a payment without any order → `2xx`,
+  ignored. → ADR-0004
+- D40 (2026-12-23, by Claude) Payment settings are checked where the provider is created (API start-up), not in `Settings`, so workers
+  need no payment secrets.
+- D41 (2026-12-23) Razorpay blocks `ngrok.io` webhook URLs, so the manual run uses cloudflared or zrok (corrects D9).
+
+Phase 5 notes (small, reversible; no ADR):
+- Tests replace the provider: `tests/payments.py` has a controllable fake and runs the real mock service in the same process.
+- `uv run pytest -s tests/integration/test_journey.py` prints a JOURNEY line per strategy with what happened.
+  The expiry worker runs there as its own process; `local_lock` is expected to lose returned units (I2 and I5 fail). Never let a test's
+  expiry share the API's lock: that hides it.
+- `commit_sale` without an order makes I4 fail, on purpose; tests that call it directly check only the stock invariants.
+- `optimistic` under heavy contention can take longer than a very short hold, so checkout then answers `410`. No money is taken.
+- `processed_webhooks` is never cleaned up yet. Asking the provider about a payment whose webhook never came is not built.
 
 Phase 4 notes (small, reversible; no ADR):
 - PostgreSQL's locking matched the plan (step 41), so no design decision had to change.
-- The lease length (30 s) is a constant (`LEASE` in `app/services/idempotency.py`); make it a setting only if Phase 5 needs it.
-- Phase 5: the I7 query treats every stored `201` as a reservation; checkout answers need their own condition. Check that work
-  done under a lease is safe to repeat.
+- The lease length (30 s) is a constant (`LEASE` in `app/services/idempotency.py`). Provider calls take at most 2 × `PAYMENT_TIMEOUT_S`.
 - Duplicate-request tests use a customer limit above 1; with a limit of 1 the limit hides a broken key check.
 - `make burst ARGS="--duplicates 3"` sends every request three times at once.
 
@@ -191,7 +219,6 @@ Phase 3 notes (small, reversible; no ADR):
 - `make seed` prints the API key once; `uv run python -m scripts.seed --rotate-key` replaces a lost one.
 - `expire_due` handles one sale per call, so one damaged sale cannot stop expiry for the others.
 - `make burst STRATEGY=…` restarts the workers too: all containers must run the same strategy.
-- Phase 5: confirming an overdue hold must re-check the per-customer limit (it no longer counts that hold).
 
 Phase 2 notes (small, reversible; no ADR):
 - `RESERVATION_CONFLICT` (409) carries `"retryable": true`. Phase 4 must not store it as a final outcome.

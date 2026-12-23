@@ -28,12 +28,18 @@ class SnapshotOut(BaseModel):
     reservations: int
     held_units: int
     confirmed_units: int
+    confirmed_reservations: int
+    paid_orders: int
+    paid_orders_matched: int
+    captured_payments: int
     customers_over_limit: int
     ledger_available: int
     ledger_held: int
     ledger_sold: int
     stored_successes: int
     stored_successes_matched: int
+    stored_checkouts: int
+    stored_checkouts_matched: int
     promised_units: int
     oversold_units: int
 

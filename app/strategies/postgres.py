@@ -1,13 +1,13 @@
-"""Returning stock, the same for every Postgres strategy. Only `reserve` differs between them:
-giving units back needs no check, so one relative UPDATE is correct whatever `reserve` does.
+"""Ending a hold (release, expiry, payment), the same for every Postgres strategy. Only `reserve`
+differs: these need no check, so one relative UPDATE is correct whatever `reserve` does.
 
-Exactly one of release and expiry wins a hold: both change its status with a conditional UPDATE
+Exactly one of them wins a hold: all change its status with a conditional UPDATE
 (`WHERE status = 'HELD'`), and stock moves only for the rows that UPDATE returned.
 """
 
 import uuid
 
-from sqlalchemy import ColumnElement, func, insert, select, update
+from sqlalchemy import ColumnElement, Row, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -26,29 +26,90 @@ from app.strategies.queries import change_sale_status
 
 class PostgresStrategy(InventoryStrategy):
     async def release(self, session: AsyncSession, reservation_id: uuid.UUID) -> bool:
-        released = (
+        return await self._end_hold(
+            session,
+            reservation_id,
+            hold_is_live(),
+            ReservationStatus.RELEASED,
+            LedgerEvent.RELEASED,
+        )
+
+    async def expire_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> bool:
+        return await self._end_hold(
+            session,
+            reservation_id,
+            hold_is_overdue(),
+            ReservationStatus.EXPIRED,
+            LedgerEvent.EXPIRED,
+        )
+
+    async def _end_hold(
+        self,
+        session: AsyncSession,
+        reservation_id: uuid.UUID,
+        condition: ColumnElement[bool],
+        status: ReservationStatus,
+        event: LedgerEvent,
+    ) -> bool:
+        ended = await self._change_status(session, reservation_id, condition, status)
+        if ended is None:
+            return False
+        await self._return_units(
+            session, ended.sale_id, ended.tenant_id, {ended.id: ended.quantity}, event
+        )
+        return True
+
+    async def commit_sale(self, session: AsyncSession, reservation_id: uuid.UUID) -> bool:
+        sold = await self._change_status(
+            session, reservation_id, hold_is_live(), ReservationStatus.CONFIRMED
+        )
+        if sold is None:
+            return False
+        await session.execute(
+            update(Inventory)
+            .where(Inventory.sale_id == sold.sale_id)
+            .values(
+                held=self._held_after_removing(sold.quantity),
+                sold=Inventory.sold + sold.quantity,
+                # A concurrent `optimistic` reserve must notice: it writes `held` as well.
+                version=Inventory.version + 1,
+            )
+        )
+        await session.execute(
+            insert(InventoryLedger).values(
+                tenant_id=sold.tenant_id,
+                sale_id=sold.sale_id,
+                reservation_id=sold.id,
+                event_type=LedgerEvent.SOLD,
+                delta_available=0,
+                delta_held=-sold.quantity,
+                delta_sold=sold.quantity,
+            )
+        )
+        return True
+
+    async def _change_status(
+        self,
+        session: AsyncSession,
+        reservation_id: uuid.UUID,
+        condition: ColumnElement[bool],
+        status: ReservationStatus,
+    ) -> Row[uuid.UUID, uuid.UUID, uuid.UUID, int] | None:
+        """Whoever gets a row back owns the change; everyone else gets None."""
+        return (
             await session.execute(
                 update(Reservation)
-                .where(Reservation.id == reservation_id, hold_is_live())
-                .values(status=ReservationStatus.RELEASED)
+                .where(Reservation.id == reservation_id, condition)
+                .values(status=status)
                 .returning(
                     Reservation.id,
                     Reservation.tenant_id,
                     Reservation.sale_id,
                     Reservation.quantity,
                 )
+                .execution_options(synchronize_session=False)
             )
         ).one_or_none()
-        if released is None:
-            return False
-        await self._return_units(
-            session,
-            released.sale_id,
-            released.tenant_id,
-            {released.id: released.quantity},
-            LedgerEvent.RELEASED,
-        )
-        return True
 
     async def sales_with_due_holds(self, session: AsyncSession) -> list[uuid.UUID]:
         return list(
@@ -104,7 +165,7 @@ class PostgresStrategy(InventoryStrategy):
             .where(Inventory.sale_id == sale_id)
             .values(
                 available=Inventory.available + units,
-                held=self._held_after_return(units),
+                held=self._held_after_removing(units),
                 # Makes a concurrent `optimistic` reserve notice; otherwise it would overwrite
                 # these units with the counters it read earlier.
                 version=Inventory.version + 1,
@@ -128,7 +189,7 @@ class PostgresStrategy(InventoryStrategy):
         # After the inventory UPDATE, whose lock waited for any reserve that just set SOLD_OUT.
         await change_sale_status(session, sale_id, SaleStatus.SOLD_OUT, SaleStatus.LIVE)
 
-    def _held_after_return(self, units: int) -> ColumnElement[int]:
+    def _held_after_removing(self, units: int) -> ColumnElement[int]:
         return Inventory.held - units
 
 
@@ -136,5 +197,5 @@ class UnsafeCountersStrategy(PostgresStrategy):
     """For strategies whose lost updates leave `held` lower than the holds that exist. Without the
     clamp CHECK (held >= 0) would reject their expiry forever, hiding the damage behind errors."""
 
-    def _held_after_return(self, units: int) -> ColumnElement[int]:
+    def _held_after_removing(self, units: int) -> ColumnElement[int]:
         return func.greatest(Inventory.held - units, 0)

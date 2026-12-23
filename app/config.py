@@ -12,6 +12,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 StrategyName = Literal["naive", "local_lock", "pessimistic", "atomic", "optimistic"]
 Environment = Literal["dev", "test", "ci", "prod"]
+ProviderName = Literal["mock", "razorpay"]
 
 
 class Settings(BaseSettings):
@@ -51,6 +52,19 @@ class Settings(BaseSettings):
     # request gets its original answer.
     idempotency_retention_hours: int = Field(default=24, ge=1)
     idempotency_cleanup_interval_ms: int = Field(default=60_000, ge=10, le=3_600_000)
+
+    # Payments. Only the configured provider's webhook route accepts anything.
+    payment_provider: ProviderName = "mock"
+    # Per call; there are two attempts. Together they must stay far below the 30 s lease.
+    payment_timeout_s: float = Field(default=5, gt=0, le=10)
+    mock_payment_url: str = "http://localhost:8001"
+    mock_webhook_secret: SecretStr = SecretStr("dev-mock-webhook-secret")
+
+    # All three are required when PAYMENT_PROVIDER=razorpay. The key id is public: the buyer's
+    # browser needs it. The two secrets are only ever given to the api.
+    razorpay_key_id: str = ""
+    razorpay_key_secret: SecretStr = SecretStr("")
+    razorpay_webhook_secret: SecretStr = SecretStr("")
 
     # Unset or empty = the /admin routes do not exist.
     admin_token: SecretStr | None = None

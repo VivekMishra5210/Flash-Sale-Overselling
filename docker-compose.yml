@@ -52,6 +52,13 @@ services:
       NAIVE_RACE_DELAY_MS: ${NAIVE_RACE_DELAY_MS:-0}
       OPTIMISTIC_MAX_ATTEMPTS: ${OPTIMISTIC_MAX_ATTEMPTS:-10}
       OPTIMISTIC_BACKOFF_MS: ${OPTIMISTIC_BACKOFF_MS:-5}
+      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-mock}
+      PAYMENT_TIMEOUT_S: ${PAYMENT_TIMEOUT_S:-5}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      MOCK_PAYMENT_URL: http://mock_payment:8001
+      MOCK_WEBHOOK_SECRET: ${MOCK_WEBHOOK_SECRET:-dev-mock-webhook-secret}
       # Dev-only default. Set ADMIN_TOKEN= (empty) to run without the /admin routes.
       ADMIN_TOKEN: ${ADMIN_TOKEN-dev-admin-token}
     ports:
@@ -95,6 +102,28 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  # Stands in for a real payment provider: its own service, with failures on demand.
+  mock_payment:
+    build:
+      context: .
+      dockerfile: mock_payment/Dockerfile
+    profiles: [core]
+    environment:
+      MOCK_WEBHOOK_URL: http://api:8000/v1/webhooks/payments/mock
+      MOCK_WEBHOOK_SECRET: ${MOCK_WEBHOOK_SECRET:-dev-mock-webhook-secret}
+      MOCK_LATENCY_MS: ${MOCK_LATENCY_MS:-0}
+      MOCK_FAILURE_RATE: ${MOCK_FAILURE_RATE:-0}
+      MOCK_DUPLICATE_RATE: ${MOCK_DUPLICATE_RATE:-0}
+      MOCK_DELAY_RATE: ${MOCK_DELAY_RATE:-0}
+      MOCK_DELAY_MS: ${MOCK_DELAY_MS:-0}
+    ports:
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
 
 volumes:
   pgdata:

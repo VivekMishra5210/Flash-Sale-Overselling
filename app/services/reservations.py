@@ -162,12 +162,7 @@ async def release_reservation(
             )
         ).one_or_none()
     if hold is None or hold.customer_id != customer_id:  # do not reveal that it exists
-        raise AppError(
-            code="RESERVATION_NOT_FOUND",
-            status=404,
-            title="Reservation not found",
-            detail=f"You have no reservation {reservation_id}.",
-        )
+        raise reservation_not_found(reservation_id)
     structlog.contextvars.bind_contextvars(sale_id=str(hold.sale_id), tenant_id=str(hold.tenant_id))
 
     # Transaction: hold status + counters + ledger + sale status.
@@ -185,6 +180,15 @@ async def release_reservation(
                 detail="A confirmed reservation cannot be released.",
             )
         # Otherwise RELEASED, EXPIRED, or overdue: the expiry worker returns that stock.
+
+
+def reservation_not_found(reservation_id: uuid.UUID) -> AppError:
+    return AppError(
+        code="RESERVATION_NOT_FOUND",
+        status=404,
+        title="Reservation not found",
+        detail=f"You have no reservation {reservation_id}.",
+    )
 
 
 def _sold_out() -> Rejection:

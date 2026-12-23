@@ -13,12 +13,18 @@ HEALTHY = SaleSnapshot(
     reservations=45,
     held_units=30,
     confirmed_units=10,
+    confirmed_reservations=10,
+    paid_orders=10,
+    paid_orders_matched=10,
+    captured_payments=10,
     customers_over_limit=0,
     ledger_available=60,
     ledger_held=30,
     ledger_sold=10,
     stored_successes=45,
     stored_successes_matched=45,
+    stored_checkouts=20,
+    stored_checkouts_matched=20,
 )
 
 
@@ -56,7 +62,11 @@ def test_oversell_is_caught_even_when_the_counters_add_up() -> None:
         ({"held_units": 31}, {"I2"}),  # a hold the counters do not know about
         ({"available": -1, "held": 91, "held_units": 91}, {"I1", "I3", "I5"}),
         ({"customers_over_limit": 2}, {"I6"}),
+        ({"confirmed_reservations": 11}, {"I4"}),  # units given away without a paid order
+        ({"paid_orders": 11}, {"I4"}),  # paid, but without units or payment
+        ({"captured_payments": 11}, {"I4"}),  # money kept for an order that is not paid
         ({"stored_successes_matched": 44}, {"I7"}),  # two keys, one reservation
+        ({"stored_checkouts_matched": 19}, {"I7"}),  # an answer that names no order
         (
             {"available": 0, "held": 0, "sold": 101, "held_units": 0, "confirmed_units": 101},
             {"I1", "I2", "I5"},

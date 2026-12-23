@@ -16,6 +16,7 @@ from app.config import Settings
 from app.core.errors import AppError
 from app.core.security import hash_api_key, tokens_match
 from app.db.models import Tenant
+from app.services.payments.base import PaymentProvider
 from app.strategies.base import InventoryStrategy
 
 
@@ -27,6 +28,7 @@ class Resources:
     sessionmaker: async_sessionmaker[AsyncSession]
     redis: Redis
     strategy: InventoryStrategy
+    payments: PaymentProvider
 
 
 def get_resources(request: Request) -> Resources:
@@ -52,6 +54,10 @@ def get_redis(resources: ResourcesDep) -> Redis:
 
 def get_strategy(resources: ResourcesDep) -> InventoryStrategy:
     return resources.strategy
+
+
+def get_payments(resources: ResourcesDep) -> PaymentProvider:
+    return resources.payments
 
 
 def require_admin(
@@ -90,6 +96,7 @@ async def get_tenant_id(
 
 TenantIdDep = Annotated[uuid.UUID, Depends(get_tenant_id)]
 StrategyDep = Annotated[InventoryStrategy, Depends(get_strategy)]
+PaymentsDep = Annotated[PaymentProvider, Depends(get_payments)]
 # The value ends up in logs and in the database, so only short, plain identifiers are accepted.
 CustomerIdDep = Annotated[str, Header(alias="X-Customer-Id", pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
 IdempotencyKeyDep = Annotated[str, Header(alias="Idempotency-Key", pattern=r"^[\x21-\x7E]{1,255}$")]

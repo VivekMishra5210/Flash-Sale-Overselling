@@ -74,4 +74,4 @@ async def test_invariants_report_runtime_and_unchecked_items(
         "retries": None,
     }
     # Checks that do not exist yet must never be shown as passing.
-    assert {c["id"] for c in body["checks"] if c["status"] == "not_checked"} == {"I4"}
+    assert [c["id"] for c in body["checks"]] == [f"I{n}" for n in range(1, 8)]

@@ -16,6 +16,9 @@ from app.db.models import (
     IdempotencyKey,
     Inventory,
     InventoryLedger,
+    Order,
+    OutboxEvent,
+    Payment,
     Product,
     Reservation,
     ReservationStatus,
@@ -218,8 +221,9 @@ async def _transition(
 
 
 async def reset_sale(session: AsyncSession, sale_id: uuid.UUID) -> None:
-    """Dev/bench only: drop the sale's reservations, ledger and idempotency keys, restore full
-    stock with a new opening balance, and make it LIVE. The only code that deletes ledger rows.
+    """Dev/bench only: drop the sale's orders, payments, reservations, ledger and idempotency
+    keys, restore full stock with a new opening balance, and make it LIVE. The only code that
+    deletes ledger rows.
 
     Run it only when no buyers are active. It does not move `starts_at`/`ends_at`."""
     async with session.begin():
@@ -228,6 +232,11 @@ async def reset_sale(session: AsyncSession, sale_id: uuid.UUID) -> None:
             raise sale_not_found(sale_id)
         # Otherwise a repeated request would replay a reservation that no longer exists.
         await session.execute(delete(IdempotencyKey).where(IdempotencyKey.sale_id == sale_id))
+        order_ids = select(Order.id).where(Order.sale_id == sale_id)
+        await session.execute(order_ids.with_for_update())
+        await session.execute(delete(OutboxEvent).where(OutboxEvent.aggregate_id.in_(order_ids)))
+        await session.execute(delete(Payment).where(Payment.order_id.in_(order_ids)))
+        await session.execute(delete(Order).where(Order.sale_id == sale_id))
         # Workers may be running, so lock in the usual order. Locking the reservations first also
         # means no worker can add a ledger row for them after the ledger has been cleared.
         await session.execute(

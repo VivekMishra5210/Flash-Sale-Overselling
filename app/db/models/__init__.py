@@ -4,6 +4,8 @@ from app.db.models.base import Base
 from app.db.models.idempotency import IdempotencyKey, IdempotencyStatus
 from app.db.models.inventory import Inventory
 from app.db.models.ledger import InventoryLedger, LedgerEvent
+from app.db.models.order import Order, OrderStatus, Payment, PaymentStatus, ProcessedWebhook
+from app.db.models.outbox import OutboxEvent
 from app.db.models.product import Product
 from app.db.models.reservation import (
     Reservation,
@@ -22,6 +24,12 @@ __all__ = [
     "Inventory",
     "InventoryLedger",
     "LedgerEvent",
+    "Order",
+    "OrderStatus",
+    "OutboxEvent",
+    "Payment",
+    "PaymentStatus",
+    "ProcessedWebhook",
     "Product",
     "Reservation",
     "ReservationStatus",
