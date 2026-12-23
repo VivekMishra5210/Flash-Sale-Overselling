@@ -181,8 +181,8 @@ Conventions: UUID primary keys (uuid4) unless noted; all timestamps `timestamptz
 | `sales` | id, tenant_id, product_id, total_units, per_customer_limit, hold_ttl_seconds (default 300), waiting_room_enabled (bool, default false), admit_rate_per_sec (int, used when waiting room enabled), starts_at, ends_at, status | status: SCHEDULED, WARMING, LIVE, SOLD_OUT, ENDED; `starts_at` must be ≥ now + 10s at creation |
 | `inventory` | sale_id (PK), tenant_id, available, held, sold, version | CHECK constraints: all ≥ 0; `version` for optimistic locking |
 | `reservations` | id, tenant_id, sale_id, customer_id, quantity, status, expires_at, created_at, updated_at | status: HELD, CONFIRMED, EXPIRED, RELEASED; index on (status, expires_at). For `redis_lua`, rows are upserted (by id) on demand at checkout and by `stream_persister` |
-| `orders` | id, tenant_id, sale_id, reservation_id (UNIQUE), customer_id, amount_paise, status, created_at | status: PENDING_PAYMENT, PAID, FAILED, REFUND_REQUIRED |
-| `payments` | id, tenant_id, order_id, provider, provider_order_id, provider_payment_id (UNIQUE, nullable), status, raw_payload jsonb | |
+| `orders` | id, tenant_id, sale_id, reservation_id (UNIQUE), customer_id, amount_paise, currency, provider, provider_order_id (nullable, UNIQUE per provider), status, created_at | status: PENDING_PAYMENT, PAID, FAILED, REFUND_REQUIRED |
+| `payments` | id, tenant_id, order_id, provider, provider_payment_id (UNIQUE per provider), amount_paise, currency, status, raw_payload jsonb, created_at, updated_at | one row per payment attempt; status: FAILED, CAPTURED, REFUND_REQUIRED; at most one CAPTURED per order (partial unique index) |
 | `processed_webhooks` | (provider, event_id) PK, received_at | inbound webhook dedupe |
 | `inventory_ledger` | id (bigserial), tenant_id, sale_id, reservation_id, event_type, delta_available, delta_held, delta_sold, created_at | **append-only**; event_type: RESERVED, RELEASED, EXPIRED, SOLD, ADJUSTED |
 | `idempotency_keys` | (tenant_id, customer_id, key) PK, sale_id (nullable), request_hash, status, locked_until (nullable), response_code, response_body jsonb, created_at | status: IN_PROGRESS, COMPLETED; 24h retention; see 8.5 |
@@ -275,7 +275,9 @@ Strategy is selected via `INVENTORY_STRATEGY` env var through `app/strategies/fa
 5. **Payment webhook**: `POST /v1/webhooks/payments/{provider}` → verify signature → dedupe on
    provider event id → in ONE transaction: payment captured, order PAID, reservation CONFIRMED,
    `commit_sale` (held → sold), ledger row, outbox event `order.confirmed`.
-6. **Payment failed** → order FAILED, reservation RELEASED, units returned to available.
+6. **Payment failed** → only the attempt is recorded. The order stays PENDING_PAYMENT and the hold stays, so the buyer can
+   retry until the hold expires. Then the units return as for any expired hold and the order becomes FAILED. (Razorpay
+   asks for this: a failed payment can still be captured later. See ADR-0004.)
 7. **Release / cancel**: `DELETE /v1/reservations/{id}`.
 
 ### 8.3 Hold expiry (`expiry_worker`)
@@ -539,9 +541,10 @@ Scope tiers: **Core = Phases 0–6** · **Stand-out = Phases 7–9** · **Stretc
 - `orders`, `payments`, `processed_webhooks`, outbox table (write-only for now).
 - `PaymentProvider` interface; `mock_payment` service with latency/failure/duplicate/delayed webhook knobs;
   Razorpay test-mode provider with signature verification.
-- Checkout flow, webhook handling in one transaction, payment failure release, late-payment edge case.
+- Checkout flow, webhook handling in one transaction, failed attempts and retries, unpaid orders, late-payment edge case.
 - Automated tests sign fake webhooks locally; the Razorpay run uses a dev-only tunnel and is manual.
-- **Done when:** integration tests pass with 30% payment failures and 20% duplicate webhooks, all invariants hold,
+- **Done when:** integration tests pass with 30% failed payment attempts (followed by retries, plus holds that expire unpaid) and
+  20% duplicate webhooks, all invariants hold,
   re-running checkout for the same reservation (including after a lease takeover) reuses the existing order
   and provider order and creates no duplicates, and one manual end-to-end run works against Razorpay test mode.
 

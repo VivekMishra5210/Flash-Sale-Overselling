@@ -10,13 +10,14 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 4 (Idempotency), built 2026-12-23 on branch `phase-4-idempotency` (report: `docs/phases/phase-4.md`).
-  Local checks pass and the concurrency suite passed 20 runs. Waiting for: owner review, push, CI green.
+- **Current phase:** Phase 5 (Orders + payments). Plan approved 2026-12-23 (`docs/phases/phase-5.md`); being built
+  by Claude on its own under the Phase 5 exception in section 10.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
   Phase 3 (Reservation lifecycle + ledger): merged into `main` (PR #4), CI green (confirmed 2026-12-23).
-- **Next step:** owner reviews and pushes Phase 4 → CI green → owner confirms → Claude presents the Phase 5 plan.
+  Phase 4 (Idempotency): merged into `main` (PR #5), CI green (confirmed 2026-12-23).
+- **Next step:** Claude finishes Phase 5 → owner reviews, pushes, does the manual Razorpay run.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -111,11 +112,13 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 
 ## 10. Hard rules: never
 - Never run git commit, git push, or create/switch branches. The owner does all git operations. At the end of a phase, suggest a commit message and the list of files to commit.
-  - **Exception, Phase 4 only** (owner, 2026-12-23): Claude may commit, and only commit, after each completed step (at most 9)
+  - **Exception, Phase 4 only, now over** (owner, 2026-12-23): Claude may commit, and only commit, after each completed step (at most 9)
     on `phase-4-idempotency`. Never push, merge, switch branches, rebase, amend or force. Message format, exactly:
     `41 - <what this step did>` for step 1, `42 - …` for step 2; a fix to a committed step is a new commit `41a - <fix>`.
     Every commit passes `make lint typecheck test`. Stop only if correctness cannot be guaranteed, or for a new dependency, a
     change outside Phase 4, or anything irreversible: commit what is safe, write the blocker in `docs/phases/phase-4.md`.
+  - **Exception, Phase 5 only** (owner, 2026-12-23): the same rules on branch `phase-5-orders-payments`, messages `51 - …` to `59 - …`,
+    fixes `51a - …`. Stop before the manual Razorpay run.
 - Never write code for a phase that hasn't been approved, and never start the next phase without the owner's confirmation.
 - Never use SQLite, or fake/mock Postgres or Redis, in tests: always real Postgres + Redis. (Mocking the
   *payment provider* is expected: the `mock_payment` service and locally signed fake webhooks.)
@@ -178,6 +181,10 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D32 (2026-12-23, by Claude) `locked_until` doubles as the lease's proof of ownership; the final transaction locks and checks
   the key before it changes anything. → ADR-0003
 - D33 (2026-12-23, by Claude) Key cleanup runs in its own loop inside `expiry_worker`, 500 keys per transaction. → ADR-0003
+- D34 (2026-12-23) A failed payment attempt keeps the order open and the hold in place until the hold expires. → ADR-0004
+- D35 (2026-12-23) The provider order id lives on `orders`; `payments` has one row per attempt; a partial unique index allows
+  one `CAPTURED` payment per order. → ADR-0004
+- D36 (2026-12-23) A small checkout page for the manual Razorpay run, served only when `ENVIRONMENT=dev`; key id only.
 
 Phase 4 notes (small, reversible; no ADR):
 - PostgreSQL's locking matched the plan (step 41), so no design decision had to change.
