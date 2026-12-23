@@ -1,6 +1,7 @@
 # Phase 5 — Orders + payments (plan)
 
-Status: **approved 2026-12-23 with recommendations 1–3; being built.** Source: `docs/plan.md` §6, §8.2, §8.4, §8.5, §11 Phase 5; decisions D4, D8,
+Status: **built and tested 2026-12-23; not committed yet (see Commits); the manual Razorpay run is open.** The result is at the end.
+Source: `docs/plan.md` §6, §8.2, §8.4, §8.5, §11 Phase 5; decisions D4, D8,
 D9, D16. Rules: `CLAUDE.md`. Razorpay facts were read in its official docs on 2026-12-23 and are linked where used.
 
 Goal: a hold becomes a paid order exactly once, even when the provider is slow, repeats itself, or reports out of order.
@@ -133,3 +134,210 @@ manual-run guide · 59 ADR-0004, docs and report
 - Repeating checkout, also after a lease takeover, reuses the order and the provider order.
 - One manual run works against Razorpay test mode.
 - `make lint typecheck test` pass, the concurrency suite passes 20 runs, CI is green after the owner pushes.
+
+---
+
+# Result (2026-12-23)
+
+## What was built
+- **Checkout** (`POST /v1/reservations/{id}/checkout`): one order per hold, one provider order per order. The provider is called with no
+  transaction open and a time limit (5 s, two attempts). Its failure is a `503` and is not stored.
+- **Webhooks** (`POST /v1/webhooks/payments/{provider}`): signature over the raw body; provider order id, amount and currency compared with our
+  order; one transaction for everything that follows. Repeats answer `204` and change nothing.
+- **Late payments** take the units again through the normal strategy, or become `REFUND_REQUIRED` with a `refund.required` outbox row.
+- **Four tables**, with a partial unique index that allows one captured payment per order. **I4 is checked**, I7 covers checkout.
+- **Unpaid orders** become `FAILED` in a loop of `expiry_worker`. The admin reset removes orders, payments and outbox rows too.
+- **Mock provider** as its own container; **Razorpay provider**, tested only against its documented formats; a **dev-only page** for the
+  manual run. `GET /v1/orders/{id}` shows a buyer their order.
+- ADR-0004, and corrections to `docs/plan.md`.
+
+## Decisions I made on my own
+| Decision | Reason |
+|---|---|
+| Losing to contention during a late payment answers `503` (D37) | The units may be there. The provider sends the event again; a refund would be wrong |
+| `REFUND_REQUIRED` is final for an order; checkout then answers `409 ORDER_NOT_PAYABLE` (D38) | After a wrong amount, a second payment for the same order should not be invited |
+| Unknown provider order → `404` and an error log; payment without any order → ignored with `2xx` (D39) | The first may be our money. The second cannot come from our checkout, and refusing it for 24 h would get the webhook disabled |
+| Payment settings are checked when the API starts, not in `Settings` (D40) | Workers load `Settings` too and must not need payment secrets |
+| The mock is refused in production, a `rzp_live_` key everywhere else | The mock's secret is public; a live key would move real money |
+| cloudflared or zrok instead of ngrok (D41) | Razorpay [blocks](https://razorpay.com/docs/webhooks/validate-test/) `ngrok.io` webhook URLs |
+| If Razorpay refuses a create with `400`, we search for the order by receipt | Covers the case that `unique_receipt` does not work as described |
+| The page is `app/api/dev_checkout.html`, served at `/dev/checkout`, not `scripts/razorpay_checkout.html` as planned | Only a route can disappear outside `ENVIRONMENT=dev`. The file contains no key at all; the browser gets the key id from checkout |
+| I7 and the admin reset moved from step 56 to step 54 | Checkout stores a second kind of `201`; without them step 54 would have been broken |
+| Rebuilt the containers, applied the new migration to the dev database, and let one burst reset the demo sale | Needed to test on the real stack |
+
+## The journey with an unhappy provider
+**In the test suite** (`tests/integration/test_journey.py`): 70 buyers, 30 units, holds of 2 s, 30% failed attempts, 20% doubled webhooks, 25% of
+webhooks 3 s late, so after the hold. Every checkout is sent twice at once. One run each; the numbers vary between runs.
+
+| Strategy | Captured / failed payments | Webhooks doubled / late | Orders paid / to refund / unpaid | Invariants |
+|---|---|---|---|---|
+| `local_lock` | 41 / 17 | 10 / 14 | 30 / 11 / 4 | all hold |
+| `pessimistic` | 42 / 17 | 10 / 14 | 30 / 12 / 6 | all hold |
+| `atomic` | 43 / 17 | 10 / 14 | 30 / 13 / 7 | all hold |
+| `optimistic` | 41 / 17 | 10 / 14 | 30 / 11 / 20 | all hold |
+
+`local_lock` holds here only because the test makes expiry take the same in-process lock. The real expiry worker is another process, so
+with `local_lock` a real stack can still lose returned units (known since Phase 3). My first version of this test missed that and
+failed once in a full run, with 3 units held by nobody. Forcing an expiry into the middle of a reserve gives exactly that result
+without the lock, and correct counters with it.
+
+`optimistic`: 13 more buyers got `410 HOLD_EXPIRED` at checkout, because its retries took longer than these very short holds, and 6
+webhooks were refused with `503` and accepted when repeated.
+
+**On the real containers**, over HTTP, with the real expiry worker and a database of its own (holds of 5 s, 20% of webhooks 8 s late):
+
+| | `atomic`, 200 buyers, 80 units | `naive`, 100 buyers, 20 units |
+|---|---|---|
+| Captured payments | 96 | 85 |
+| → on paid orders / marked for refund / lost | 79 / 17 / **0** | 85 / 0 / 0 |
+| Failed attempts recorded | 43 of 43 | 38 of 38 |
+| Units sold | 79 of 80 | **85 of 20** |
+| Server errors | 0 | 0 |
+| Invariants | I1–I7 hold | I1, I2, I5 violated, as expected |
+
+## Test results
+- `make lint typecheck test`: clean; **321 tests pass** (200 before the phase).
+- Concurrency suite: **20 of 20 runs passed**, 128 tests each, as two parallel lanes of ten. An earlier attempt with four lanes does not count: only 7 of
+  20 passed, because together the lanes needed more than Postgres's 100 connections (every failure traces back to that; no deadlocks).
+- Bugs put back on purpose: 31, all caught. One (event id not checked) was **not** caught at first: the payment id and the order status
+  already make a repeat harmless. A test was added.
+- `make burst STRATEGY=atomic ARGS="--requests 500 --duplicates 3"` is still correct.
+
+**Not tested:** anything against Razorpay itself, and the dev page in a browser (only its script's syntax, and that no secret is in
+it). That is the manual run.
+
+## Commits
+None yet. The branch `phase-5-orders-payments` did not exist, locally or on `origin`, and creating or switching branches is yours. Each step
+was checked on its own and kept as a snapshot, in this order:
+
+| Step | Message |
+|---|---|
+| 51 | 51 - add order, payment, webhook and outbox tables and correct the plan |
+| 52 | 52 - let strategies sell a hold and end a single overdue one |
+| 53 | 53 - add the payment provider interface and the mock payment service |
+| 54 | 54 - add checkout: one order per hold, provider called outside any transaction |
+| 55 | 55 - handle payment webhooks, late payments and refunds |
+| 56 | 56 - close unpaid orders in the expiry worker and check I4 |
+| 57 | 57 - run the whole journey with failing payments and late or repeated webhooks |
+| 58 | 58 - add the Razorpay provider and a dev-only checkout page |
+| 59 | 59 - write ADR-0004 and the Phase 5 report |
+
+## Manual Razorpay test (about 20 minutes)
+Test mode only: no real money moves.
+
+**1. Account and keys.** Sign in to the [Razorpay Dashboard](https://dashboard.razorpay.com) and switch to **Test Mode**. Under
+**Account & Settings → API Keys → Generate Key**, copy the key id and the key secret (the secret is shown once). Use an account that no other
+application uses: events for orders we do not know are refused, and after 24 h of that Razorpay disables the webhook.
+
+**2. `.env`** in the repo root (`cp .env.example .env` if there is none). Set these; never paste them in a chat:
+```
+PAYMENT_PROVIDER=razorpay
+RAZORPAY_KEY_ID=<key id>
+RAZORPAY_KEY_SECRET=<key secret>
+RAZORPAY_WEBHOOK_SECRET=<output of: openssl rand -hex 24>
+INVENTORY_STRATEGY=atomic
+ADMIN_TOKEN=
+```
+The empty `ADMIN_TOKEN` switches the admin routes off, because the tunnel makes the whole API public. `git status` must not list `.env`.
+
+**3. Start.**
+```
+make up && make migrate && make seed
+docker compose logs api | grep startup
+```
+The last start must say `"payment_provider": "razorpay"`. `make seed` prints the sale id.
+
+**4. Tunnel.** Install cloudflared, then in a second terminal:
+```
+cloudflared tunnel --url http://localhost:8000
+```
+Copy the `https://….trycloudflare.com` address and open `<address>/healthz`: it must say ok. If Razorpay refuses the address in step 5, use
+[zrok](https://zrok.io), which its docs recommend.
+
+**5. Webhook.** Dashboard, still in Test Mode: **Developers → Webhooks → +Add New Webhook**.
+- URL: `<address>/v1/webhooks/payments/razorpay`
+- Secret: the value of `RAZORPAY_WEBHOOK_SECRET`
+- Active events: only `payment.captured` and `payment.failed`
+- If it asks for an OTP: `754081` (test mode)
+
+**6. Does `unique_receipt` work?** Run this twice:
+```
+set -a; . ./.env; set +a
+curl -s -u "$RAZORPAY_KEY_ID:$RAZORPAY_KEY_SECRET" https://api.razorpay.com/v1/orders -H 'content-type: application/json' \
+  -d '{"amount":100,"currency":"INR","receipt":"flashguard-check-1","unique_receipt":true}'
+```
+Expected: the same `id` both times. A `400` the second time is fine too, the code handles it. **Two different ids: tell me.** Checkout stays
+correct, because a buyer only ever gets the saved one, but the ADR would need a correction.
+
+**7. Pay.** Open `http://localhost:8000/dev/checkout?sale=<sale id>`. Every page load makes a new customer. Reload between the tests.
+
+| Test | What to click | What the page must show |
+|---|---|---|
+| A. Success | Reserve and pay → Netbanking → any bank → **Success** (or UPI `success@razorpay`) | `order PENDING_PAYMENT`, then within seconds `order PAID` |
+| B. Failure, then success | UPI `failure@razorpay` (or **Failure** on the bank page), then pay again in the same window | `attempt failed`, the order stays `PENDING_PAYMENT`; then `PAID` |
+| C. Late payment | Reserve and pay, then wait until the "held until" time has passed (5 minutes) and the page says `FAILED`. Then pay | `PAID`, with a **different** reservation id |
+| D. Repeat | Dashboard: resend the captured event of test A ([docs](https://razorpay.com/docs/webhooks/replay-events/)) | Nothing changes. The api log says `webhook_repeated`, or `webhook_applied` with `already_handled` |
+
+**8. Check.**
+```
+uv run python -m benchmark.invariant <sale id>
+docker compose logs api | grep webhook_
+docker exec flashguard-postgres-1 psql -U flashguard -d flashguard -c \
+  "select o.status as order, p.status as payment, p.amount_paise, p.provider_payment_id from orders o join payments p on p.order_id = o.id order by p.created_at desc limit 10"
+```
+- All invariants pass.
+- Three orders `PAID`; test B has one `FAILED` and one `CAPTURED` payment, or a single `CAPTURED` one if Razorpay reused the payment id.
+- `amount_paise` is 499900, and the payment ids match the Dashboard under Transactions → Payments.
+
+**9. Clean up.** Stop the tunnel, delete the webhook in the Dashboard, set `PAYMENT_PROVIDER=mock` in `.env`, run `make up`.
+
+| If | Then |
+|---|---|
+| The api does not start | `docker compose logs api`: it names the missing `RAZORPAY_…` setting |
+| `503 PAYMENT_PROVIDER_UNAVAILABLE` | The log line `payment_provider_failed` has the reason; `HTTP 401` means wrong keys |
+| Paid, but the order stays `PENDING_PAYMENT` | Look at the delivery in the Dashboard. `401`: the webhook secret differs. Nothing arrived: tunnel or URL |
+| `409 SALE_NOT_LIVE` | The demo sale is over. Create a new sale with the merchant API |
+
+The menu names and test values come from Razorpay's docs as read on 2026-12-23; the cloudflared command is from memory and not tested here.
+
+## What you should be able to explain
+1. Why no transaction may be open during the provider call, and what makes the call safe to repeat.
+2. Why the event id alone does not stop duplicates, and what does.
+3. What happens to a payment that arrives a minute after the hold expired, in each of the three cases.
+4. Why a failed payment does not release the unit.
+5. Why losing to contention must not lead to a refund.
+
+## Open
+- The manual run above.
+- Phase 6: `redis_lua` checkout must first copy the hold into Postgres; `commit_sale` and `expire_hold` need a Redis version.
+- Worth considering in Phase 7: asking the provider about a payment whose webhook never came, and deleting old `processed_webhooks`.
+- The webhook route has no size or rate limit yet (rate limits are Phase 8).
+
+## Pull request
+Title: `Phase 5: orders and payments`
+
+```markdown
+## What
+A hold can now be paid and becomes a confirmed order exactly once, even if the provider is slow, repeats itself or reports late.
+
+- `orders`, `payments`, `processed_webhooks`, `outbox`; the database allows one captured payment per order
+- Checkout: idempotent, one provider order per hold, no transaction open during the provider call
+- Webhooks: signature over the raw body; order id, amount and currency checked; repeats have no effect
+- Late payments take the units again within the customer limit, or are marked `REFUND_REQUIRED` with an outbox event
+- Failed attempts keep the order open until the hold expires; unpaid orders are then closed by `expiry_worker`
+- `mock_payment` service with failure, duplicate and delay knobs; Razorpay test-mode provider; dev-only checkout page
+- I4 is checked, I7 covers checkout
+- ADR-0004
+
+## Testing
+- `make lint typecheck test`: 321 tests pass
+- Concurrency suite: 20 of 20 runs pass
+- Whole journey with 30% failed attempts, 20% duplicate webhooks and webhooks after hold expiry: all invariants hold for the four
+  non-naive strategies (`local_lock` only as a single process), and every captured payment is on a paid order or marked for refund
+- Razorpay is never called by tests. **The manual test-mode run is still open**, see `docs/phases/phase-5.md`
+
+## Deploying
+Run `make migrate` (four new tables) before starting the new API. `PAYMENT_PROVIDER=mock` is refused when `ENVIRONMENT=prod`.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+```

@@ -105,7 +105,7 @@ Reference reading (owner has read these):
 | Orchestration | Docker Compose (with profiles: `core`, `observability`, `bench`) |
 | App server | Uvicorn pinned to `--workers 1` per container; scale only through container replicas |
 | Dev environment | WSL2 + Docker Desktop (WSL backend); repo lives inside the WSL filesystem; `make` from WSL |
-| Webhook tunnel | ngrok or cloudflared, **dev-only**, for the manual Razorpay E2E run; never in Compose or CI |
+| Webhook tunnel | cloudflared or zrok (Razorpay blocks `ngrok.io` webhook URLs), **dev-only**, for the manual Razorpay E2E run; never in Compose or CI |
 
 ---
 
@@ -207,7 +207,8 @@ class InventoryStrategy(Protocol):
     async def warm(self, sale_id: UUID) -> None: ...            # prepare (e.g. load Redis)
     async def reserve(self, session: AsyncSession, command: ReserveCommand) -> ReserveResult: ...
     async def release(self, session: AsyncSession, reservation_id: UUID) -> bool: ...  # False if not live
-    async def commit_sale(self, session: AsyncSession, reservation_id: UUID) -> None: ...  # held → sold
+    async def commit_sale(self, session: AsyncSession, reservation_id: UUID) -> bool: ...  # held → sold; False if not live
+    async def expire_hold(self, session: AsyncSession, reservation_id: UUID) -> bool: ...  # one overdue hold (late payment)
     async def sales_with_due_holds(self, session: AsyncSession) -> list[UUID]: ...
     async def expire_due(self, session: AsyncSession, sale_id: UUID, limit: int) -> int: ...  # one sale; returns count
 ```
@@ -272,8 +273,9 @@ Strategy is selected via `INVENTORY_STRATEGY` env var through `app/strategies/fa
 4. **Checkout**: `POST /v1/reservations/{id}/checkout` (idempotent) → creates order
    `PENDING_PAYMENT` + provider order; returns payment details. `410 HOLD_EXPIRED` if too late.
    For `redis_lua`, checkout first upserts the reservation from Redis into Postgres (by `reservation_id`).
-5. **Payment webhook**: `POST /v1/webhooks/payments/{provider}` → verify signature → dedupe on
-   provider event id → in ONE transaction: payment captured, order PAID, reservation CONFIRMED,
+5. **Payment webhook**: `POST /v1/webhooks/payments/{provider}` → verify signature over the raw body → dedupe on
+   provider event id → check provider order id, amount and currency against our order (a mismatch is never confirmed, but
+   recorded and marked for refund) → in ONE transaction: payment captured, order PAID, reservation CONFIRMED,
    `commit_sale` (held → sold), ledger row, outbox event `order.confirmed`.
 6. **Payment failed** → only the attempt is recorded. The order stays PENDING_PAYMENT and the hold stays, so the buyer can
    retry until the hold expires. Then the units return as for any expired hold and the order becomes FAILED. (Razorpay
@@ -290,8 +292,9 @@ Periodically calls `strategy.expire_due(sale_id, limit)` for each sale with due 
   which is atomic and a no-op if the hold is already gone.
 
 ### 8.4 Late payment edge case
-If `payment.captured` arrives after the hold EXPIRED:
-- if the sale is `ENDED` → order `REFUND_REQUIRED` immediately;
+If `payment.captured` arrives after the hold EXPIRED or was released (the overdue hold is expired first if the worker has not done
+it yet; a successful re-reserve creates a new reservation, and the order points to it):
+- if the sale is `ENDED` or past `ends_at` → order `REFUND_REQUIRED` immediately;
 - otherwise try to atomically re-reserve the units, **respecting `per_customer_limit`**; if successful →
   confirm normally;
 - otherwise → order `REFUND_REQUIRED`.
@@ -314,8 +317,8 @@ Performing the refund is out of scope. Document this in an ADR.
 - **Checkout is safe to re-run** (e.g. after a lease takeover): if an order already exists for the
   reservation (`orders.reservation_id` is UNIQUE), reuse that order and its existing provider order instead
   of creating new ones. Pass a deterministic idempotency reference derived from our order id to the payment
-  provider where it supports one (mock provider: yes; Razorpay: check the official docs for which field, if
-  any, de-duplicates, and do not guess).
+  provider where it supports one: our order id as `receipt` (mock: same receipt, same order; Razorpay: with
+  `unique_receipt: true`, which its guides describe but its API reference does not; the manual run checks it).
 - **What is stored:** the response (status code + body) is saved on the key row **in the same transaction
   as the state change, before commit** (DB-strategy reserve), or in the transaction that sets COMPLETED
   (lease mode). Final outcomes are stored and replayed: `2xx` and business `4xx` such as
@@ -379,7 +382,7 @@ Error responses use RFC 9457 `application/problem+json` with a stable `code` fie
 **Webhooks:** `POST /v1/webhooks/payments/{provider}` (signature verified; for Razorpay, HMAC-SHA256
 of the raw body — **verify exact header names and event names against Razorpay's official docs when
 implementing; do not guess**). Automated tests sign fake webhooks locally with the test secret; real
-Razorpay webhooks reach a dev machine only through a dev-only tunnel (ngrok/cloudflared) during the
+Razorpay webhooks reach a dev machine only through a dev-only tunnel (cloudflared or zrok) during the
 manual E2E run.
 
 **Admin / ops** (header `X-Admin-Token`, dev/bench only):
