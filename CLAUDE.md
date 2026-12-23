@@ -10,13 +10,13 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 4 (Idempotency), branch `phase-4-idempotency`. Plan approved
-  2026-12-23 (`docs/phases/phase-4.md`); being built by Claude on its own under the Phase 4 exception in section 10.
+- **Current phase:** Phase 4 (Idempotency), built 2026-12-23 on branch `phase-4-idempotency` (report: `docs/phases/phase-4.md`).
+  Local checks pass and the concurrency suite passed 20 runs. Waiting for: owner review, push, CI green.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
   Phase 3 (Reservation lifecycle + ledger): merged into `main` (PR #4), CI green (confirmed 2026-12-23).
-- **Next step:** Claude finishes Phase 4 → owner reviews, pushes, opens the PR.
+- **Next step:** owner reviews and pushes Phase 4 → CI green → owner confirms → Claude presents the Phase 5 plan.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
