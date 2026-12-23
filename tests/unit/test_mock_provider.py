@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI, Request, Response
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 
 from app.config import Settings
 from app.services.payments.base import (
@@ -21,6 +21,7 @@ from app.services.payments.base import (
     PaymentProviderError,
     without_personal_data,
 )
+from app.services.payments.factory import create_provider
 from app.services.payments.mock import MockProvider
 from mock_payment.main import MockSettings, create_mock_app
 
@@ -149,8 +150,9 @@ def test_personal_data_is_removed_at_every_level() -> None:
 
 
 def test_mock_payments_are_refused_in_production() -> None:
-    with pytest.raises(ValidationError, match="not allowed"):
-        Settings(environment="prod", payment_provider="mock")
+    prod = Settings(environment="prod", payment_provider="mock")  # fine for a worker
+    with pytest.raises(ValueError, match="not allowed"):
+        create_provider(prod)
 
 
 async def test_mock_service_sends_signed_webhooks_until_accepted() -> None:
