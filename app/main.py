@@ -18,6 +18,7 @@ from app.api.v1.orders import router as orders_router
 from app.api.v1.products import router as products_router
 from app.api.v1.reservations import router as reservations_router
 from app.api.v1.sales import router as sales_router
+from app.api.v1.webhooks import router as webhooks_router
 from app.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import RequestContextMiddleware, configure_logging
@@ -79,6 +80,7 @@ def create_app(
     app.include_router(sales_router)
     app.include_router(reservations_router)
     app.include_router(orders_router)
+    app.include_router(webhooks_router)
     if settings.admin_token is not None:
         app.include_router(admin_router)
     return app

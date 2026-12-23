@@ -218,6 +218,13 @@ async def _finish(
             select(Order.status, Order.provider_order_id).where(Order.id == order.id)
         )
     ).one()
+    if row.status != OrderStatus.PENDING_PAYMENT:  # a payment for it had to be refused
+        raise Rejection(
+            code="ORDER_NOT_PAYABLE",
+            status=409,
+            title="Order cannot be paid",
+            detail="A payment for this order must be refunded first; contact support.",
+        )
     return CheckoutResponse(
         id=order.id,
         reservation_id=reservation_id,

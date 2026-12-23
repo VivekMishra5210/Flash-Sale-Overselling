@@ -9,10 +9,10 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
 import httpx
-from pydantic import BaseModel, StrictInt, ValidationError
+from pydantic import BaseModel, Field, StrictInt, ValidationError
 
 ATTEMPTS = 2
 # Never needed here, so never stored. `card` contains the card holder's name.
@@ -73,10 +73,17 @@ class PaymentProvider(Protocol):
     async def aclose(self) -> None: ...
 
 
+# What the `payments` table can hold. Anything else is not a payment we could record.
+PaymentId = Annotated[str, Field(min_length=1, max_length=100)]
+Paise = Annotated[StrictInt, Field(ge=0, lt=2**63)]
+Currency = Annotated[str, Field(min_length=3, max_length=3)]
+EventId = Annotated[str, Field(min_length=1, max_length=255)]
+
+
 class ProviderOrder(BaseModel):
-    id: str
-    amount: StrictInt  # paise
-    currency: str
+    id: PaymentId
+    amount: Paise
+    currency: Currency
     receipt: str | None
 
 

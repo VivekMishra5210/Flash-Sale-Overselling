@@ -1,16 +1,27 @@
 """Payment providers for tests. Mocking the provider is fine; Postgres and Redis are always real."""
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
 import httpx
 from pydantic import SecretStr
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
+from app.core.security import hmac_sha256_hex
+from app.db.models import Order, OutboxEvent, Payment, Reservation
 from app.main import create_app
-from app.services.payments.base import PaymentEvent, PaymentProvider, PaymentProviderError
+from app.services.payments.base import (
+    EventKind,
+    PaymentEvent,
+    PaymentProvider,
+    PaymentProviderError,
+)
 from app.services.payments.mock import MockProvider
 from mock_payment.main import MockSettings, create_mock_app
 
@@ -36,10 +47,90 @@ class FakeProvider(PaymentProvider):
         return f"order_{order_id.hex}"  # same receipt, same order
 
     def parse_webhook(self, headers: Mapping[str, str], body: bytes) -> PaymentEvent | None:
-        raise NotImplementedError
+        return MockProvider(httpx.AsyncClient(), 5, WEBHOOK_SECRET).parse_webhook(headers, body)
 
     async def aclose(self) -> None:
         pass
+
+
+async def send_webhook(
+    client: httpx.AsyncClient,
+    provider_order_id: str,
+    kind: str = "captured",
+    *,
+    payment_id: str = "",
+    event_id: str = "",
+    amount: int = 100,
+    currency: str = "INR",
+    secret: str = WEBHOOK_SECRET,
+    provider: str = "mock",
+) -> int:
+    """Signed like the mock's, about a new payment unless one is given. Returns the status."""
+    payment = {
+        "id": payment_id or f"pay_{uuid.uuid4().hex}",
+        "order_id": provider_order_id,
+        "amount": amount,
+        "currency": currency,
+        "email": "buyer@example.com",
+    }
+    body = json.dumps({"event": f"payment.{kind}", "payment": payment}).encode()
+    headers = {
+        "Content-Type": "application/json",
+        "X-Mock-Event-Id": event_id or f"evt_{uuid.uuid4().hex}",
+        "X-Mock-Signature": hmac_sha256_hex(secret, body),
+    }
+    response = await client.post(f"/v1/webhooks/payments/{provider}", content=body, headers=headers)
+    return response.status_code
+
+
+def captured(provider_order_id: str, payment_id: str = "", event_id: str = "") -> PaymentEvent:
+    """For tests that call the service directly."""
+    return PaymentEvent(
+        event_id=event_id or f"evt_{uuid.uuid4().hex}",
+        kind=EventKind.CAPTURED,
+        payment_id=payment_id or f"pay_{uuid.uuid4().hex}",
+        provider_order_id=provider_order_id,
+        amount_paise=100,
+        currency="INR",
+        payload={},
+    )
+
+
+@dataclass(frozen=True)
+class OrderState:
+    order: str
+    reservation: str
+    payments: list[str]  # statuses, sorted
+    events: list[str]  # outbox, in order
+    reasons: list[str]  # of the refunds
+
+
+async def order_state(
+    sessions: async_sessionmaker[AsyncSession], provider_order_id: str
+) -> OrderState:
+    async with sessions() as session:
+        order_id, status, reservation = (
+            await session.execute(
+                select(Order.id, Order.status, Reservation.status)
+                .join(Reservation, Reservation.id == Order.reservation_id)
+                .where(Order.provider_order_id == provider_order_id)
+            )
+        ).one()
+        payments = await session.scalars(select(Payment.status).where(Payment.order_id == order_id))
+        events = (
+            await session.execute(
+                select(OutboxEvent.event_type, OutboxEvent.payload)
+                .where(OutboxEvent.aggregate_id == order_id)
+                .order_by(OutboxEvent.id)
+            )
+        ).all()
+    return OrderState(
+        status,
+        reservation,
+        sorted(payments),
+        [event.event_type for event in events],
+        [event.payload["reason"] for event in events if "reason" in event.payload],
+    )
 
 
 @asynccontextmanager

@@ -5,15 +5,19 @@ import uuid
 from collections.abc import Mapping
 
 import httpx
-from pydantic import BaseModel, StrictInt, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from app.core.security import hmac_sha256_hex, tokens_match
 from app.services.payments.base import (
+    Currency,
+    EventId,
     EventKind,
     HttpProvider,
     InvalidSignature,
     InvalidWebhook,
+    Paise,
     PaymentEvent,
+    PaymentId,
     without_personal_data,
 )
 
@@ -23,10 +27,10 @@ KINDS = {"payment.captured": EventKind.CAPTURED, "payment.failed": EventKind.FAI
 
 
 class _Payment(BaseModel):
-    id: str
+    id: PaymentId
     order_id: str
-    amount: StrictInt
-    currency: str
+    amount: Paise
+    currency: Currency
 
 
 class _Webhook(BaseModel):
@@ -55,9 +59,9 @@ class MockProvider(HttpProvider):
             raise InvalidSignature
         try:
             webhook = _Webhook.model_validate_json(body)
-            event_id = headers[EVENT_ID_HEADER]
-        except (ValidationError, KeyError) as exc:
-            raise InvalidWebhook(type(exc).__name__) from exc
+            event_id = TypeAdapter(EventId).validate_python(headers.get(EVENT_ID_HEADER))
+        except ValidationError as exc:
+            raise InvalidWebhook(f"{exc.error_count()} invalid field(s)") from exc
         kind = KINDS.get(webhook.event)
         if kind is None:
             return None
