@@ -11,14 +11,14 @@ run behind one interface so the same load test compares them. The owner builds i
 
 ## 2. Current status
 - **Current phase:** Phase 5 (Orders + payments). Plan approved 2026-12-23 (`docs/phases/phase-5.md`); being built
-  by Claude on its own under the Phase 5 exception in section 10. Built and tested; not committed yet, because the branch
-  `phase-5-orders-payments` did not exist. Not done: the manual Razorpay run.
+  by Claude on its own under the Phase 5 exception in section 10. Built, tested and committed (51–59a) on
+  `phase-5-orders-payments`; not pushed. Not done: the manual Razorpay run.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
   Phase 3 (Reservation lifecycle + ledger): merged into `main` (PR #4), CI green (confirmed 2026-12-23).
   Phase 4 (Idempotency): merged into `main` (PR #5), CI green (confirmed 2026-12-23).
-- **Next step:** owner creates the branch → commits 51–59 → owner reviews, pushes, does the manual Razorpay run
+- **Next step:** owner reviews, pushes, does the manual Razorpay run
   (steps in `docs/phases/phase-5.md`).
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
@@ -203,6 +203,8 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 Phase 5 notes (small, reversible; no ADR):
 - Tests replace the provider: `tests/payments.py` has a controllable fake and runs the real mock service in the same process.
 - `uv run pytest -s tests/integration/test_journey.py` prints a JOURNEY line per strategy with what happened.
+  The expiry worker runs there as its own process; `local_lock` is expected to lose returned units (I2 and I5 fail). Never let a test's
+  expiry share the API's lock: that hides it.
 - `commit_sale` without an order makes I4 fail, on purpose; tests that call it directly check only the stock invariants.
 - `optimistic` under heavy contention can take longer than a very short hold, so checkout then answers `410`. No money is taken.
 - `processed_webhooks` is never cleaned up yet. Asking the provider about a payment whose webhook never came is not built.

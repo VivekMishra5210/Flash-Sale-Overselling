@@ -2,30 +2,35 @@
 attempts fail, 20% of the webhooks come twice, and some come after the hold has expired.
 
 The mock's own books are the reference: every payment it captured must be on a paid order or marked
-for refund.
+for refund. The expiry worker is the real one, in its own process.
 """
 
 import asyncio
+import json
 import random
+import signal
 import uuid
 from collections import Counter
-from contextlib import suppress
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 import structlog
-from sqlalchemy import select, update
+from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import main
 from app.config import Settings
-from app.db.models import Order, OutboxEvent, Payment, Sale
+from app.db.models import Order, OutboxEvent, Payment, Reservation, Sale
+from app.services.invariants import CheckStatus, InvariantReport
+from app.strategies.local_lock import LocalLockStrategy
 from mock_payment.main import MockSettings
 from tests.concurrency.helpers import report_for
 from tests.conftest import SaleFactory
-from tests.payments import all_webhooks_delivered, shop_and_provider, strategy_of
-from workers import expiry_worker
-from workers.common import WorkerContext
+from tests.integration.test_workers import worker_process
+from tests.payments import all_webhooks_delivered, shop_and_provider
 
 logger = structlog.stdlib.get_logger(__name__)
 Sessions = async_sessionmaker[AsyncSession]
@@ -105,45 +110,41 @@ async def buyer(
         tally.note(await shop.delete(hold, headers=customer))
 
 
-@pytest.mark.parametrize("strategy", ["local_lock", "pessimistic", "atomic", "optimistic"])
-async def test_every_captured_payment_is_accounted_for(
-    settings: Settings, sessionmaker: Sessions, make_sale: SaleFactory, strategy: str
-) -> None:
-    chosen = settings.model_copy(update={"inventory_strategy": strategy})
-    sale_id = await make_sale(units=30)
-    async with sessionmaker() as session, session.begin():
+@dataclass(frozen=True)
+class Journey:
+    report: InvariantReport
+    tally: Tally
+    stats: dict[str, Any]  # the provider's books
+
+
+async def run_journey(
+    settings: Settings, sessions: Sessions, sale_id: uuid.UUID, worker_log: Path
+) -> Journey:
+    """70 buyers against the API, with the expiry worker as a separate process, as in production.
+    Checks what must hold whatever the strategy does to the stock: where the money went."""
+    async with sessions() as session, session.begin():
         await session.execute(
             update(Sale).where(Sale.id == sale_id).values(hold_ttl_seconds=HOLD_S)
         )
     tally = Tally()
-    async with shop_and_provider(chosen, UNHAPPY) as (shop, provider):
-        context = WorkerContext(chosen, sessionmaker, strategy_of(shop), asyncio.Event())
-
-        async def expire() -> None:
-            # The real worker is another process and takes no `local_lock`: that strategy can lose
-            # returned units to it (tests/concurrency/test_returning_stock.py). Here the API's lock
-            # makes it the single writer it needs to be. For the others the guard does nothing.
-            async with context.strategy.guard(sale_id):
-                await expiry_worker.tick(context)
-
-        async def worker() -> None:
-            while not context.stop.is_set():
-                await expire()
-                await expiry_worker.fail_unpaid_orders(context)
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(context.stop.wait(), 0.1)
-
-        working = asyncio.create_task(worker())
+    async with (
+        shop_and_provider(settings, UNHAPPY) as (shop, provider),
+        worker_process(
+            settings,
+            "workers.expiry_worker",
+            worker_log,
+            INVENTORY_STRATEGY=settings.inventory_strategy,
+            EXPIRY_INTERVAL_MS="50",
+        ) as worker,
+    ):
         await asyncio.gather(*(buyer(shop, provider, sale_id, n, tally) for n in range(70)))
         await all_webhooks_delivered(provider)
-        await asyncio.sleep(HOLD_S)  # the last unpaid holds run out
-        await expire()
-        await expiry_worker.fail_unpaid_orders(context)
-        context.stop.set()
-        await working  # raises if a tick failed, for example with a deadlock
+        await wait_until_settled(sessions, sale_id)
+        worker.send_signal(signal.SIGTERM)
+        assert await asyncio.wait_for(worker.wait(), timeout=10) == 0
         stats = (await provider.get("/stats")).json()
 
-    async with sessionmaker() as session:
+    async with sessions() as session:
         orders = Counter(
             await session.scalars(select(Order.status).where(Order.sale_id == sale_id))
         )
@@ -166,11 +167,11 @@ async def test_every_captured_payment_is_accounted_for(
                 .where(Order.sale_id == sale_id)
             )
         )
-    report = await report_for(sessionmaker, sale_id)
+    report = await report_for(sessions, sale_id)
     s = report.snapshot
     logger.info(  # shown by `uv run pytest -s`
         "JOURNEY",
-        strategy=strategy,
+        strategy=settings.inventory_strategy,
         buyers=dict(tally.counts),
         payments_captured=len(stats["captured"]),
         payments_failed=len(stats["failed"]),
@@ -180,15 +181,16 @@ async def test_every_captured_payment_is_accounted_for(
         orders=dict(orders),
         reservations=s.reservations,
         stock=f"{s.available}+{s.held}+{s.sold} of {s.total_units}",
-        invariants_ok=report.ok,
+        returned_units_lost=s.ledger_available - s.available,
+        violated=sorted(violated(report)),
     )
 
-    assert report.ok, report.checks
-    assert s.held == 0
     assert tally.server_errors == []
     assert stats["undelivered_webhooks"] == 0
-    if strategy != "optimistic":  # which may ask for a repeat when it loses too often
-        assert stats["redelivered_webhooks"] == 0
+    # The worker logs a failed tick, for example a deadlock, and carries on.
+    log = read_log(worker_log)
+    assert any(entry["event"] == "holds_expired" for entry in log)
+    assert [entry for entry in log if entry["level"] in ("warning", "error")] == []
     # Compared with the provider's books, payment by payment.
     settled = {("CAPTURED", "PAID"), ("REFUND_REQUIRED", "REFUND_REQUIRED")}
     assert {payments[payment] for payment in stats["captured"]} <= settled
@@ -197,8 +199,70 @@ async def test_every_captured_payment_is_accounted_for(
     assert outbox == Counter(
         {"order.confirmed": orders["PAID"], "refund.required": orders["REFUND_REQUIRED"]}
     )
-    assert orders["PENDING_PAYMENT"] == 0
     # The run was as unhappy as promised.
     assert min(len(stats["failed"]), stats["duplicated_webhooks"], stats["delayed_webhooks"]) > 0
     assert orders["FAILED"] > 0
     assert orders["PAID"] > 0
+    return Journey(report, tally, stats)
+
+
+async def wait_until_settled(sessions: Sessions, sale_id: uuid.UUID) -> None:
+    """Until the worker process has dealt with every unpaid hold and order."""
+    unsettled = select(
+        exists().where(Reservation.sale_id == sale_id, Reservation.status == "HELD")
+        | exists().where(Order.sale_id == sale_id, Order.status == "PENDING_PAYMENT")
+    )
+    async with asyncio.timeout(20), sessions() as session:
+        while await session.scalar(unsettled):  # noqa: ASYNC110 (another process does it)
+            await asyncio.sleep(0.05)
+
+
+def read_log(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def violated(report: InvariantReport) -> set[str]:
+    return {check.id for check in report.checks if check.status is CheckStatus.FAIL}
+
+
+@pytest.mark.parametrize("strategy", ["pessimistic", "atomic", "optimistic"])
+async def test_every_invariant_holds_and_no_payment_is_lost(
+    settings: Settings,
+    sessionmaker: Sessions,
+    make_sale: SaleFactory,
+    tmp_path: Path,
+    strategy: str,
+) -> None:
+    chosen = settings.model_copy(update={"inventory_strategy": strategy})
+    journey = await run_journey(
+        chosen, sessionmaker, await make_sale(units=30), tmp_path / "worker.log"
+    )
+    assert journey.report.ok, journey.report.checks
+    assert journey.report.snapshot.held == 0
+    if strategy != "optimistic":  # which may ask for a repeat when it loses too often
+        assert journey.stats["redelivered_webhooks"] == 0
+
+
+async def test_local_lock_loses_units_returned_by_the_expiry_worker(
+    settings: Settings,
+    sessionmaker: Sessions,
+    make_sale: SaleFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Evidence, not a failure: the worker is another process, so the API's lock does not stop it.
+    A reserve that read the counters before an expiry writes them back after it.
+
+    As in the naive tests, a pause between the read and the write makes sure that they overlap."""
+    monkeypatch.setattr(main, "create_strategy", lambda _: LocalLockStrategy(race_delay_ms=100))
+    chosen = settings.model_copy(update={"inventory_strategy": "local_lock"})
+    journey = await run_journey(
+        chosen, sessionmaker, await make_sale(units=30), tmp_path / "worker.log"
+    )
+    s = journey.report.snapshot
+    lost = s.ledger_available - s.available
+    assert lost > 0
+    assert (s.held, s.held_units) == (lost, 0)  # still counted as held, but nobody holds them
+    assert s.available + s.held + s.sold == s.total_units  # the row alone looks healthy
+    # Units are lost, not sold twice, and the money is right (checked by run_journey).
+    assert violated(journey.report) == {"I2", "I5"}

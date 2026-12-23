@@ -6,8 +6,9 @@ import signal
 import sys
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import func, insert, select, text, update
@@ -156,20 +157,21 @@ async def test_failing_tick_is_retried_until_stopped(context: WorkerContext) -> 
 
 @asynccontextmanager
 async def worker_process(
-    settings: Settings, module: str, **env: str
+    settings: Settings, module: str, log: Path | None = None, /, **env: str
 ) -> AsyncIterator[asyncio.subprocess.Process]:
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        module,
-        env={
-            **os.environ,
-            "DATABASE_URL": settings.database_url,
-            "INVENTORY_STRATEGY": "atomic",
-            **env,
-        },
-        stderr=asyncio.subprocess.DEVNULL,
-    )
+    with log.open("wb") if log else nullcontext(asyncio.subprocess.DEVNULL) as stderr:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            module,
+            env={
+                **os.environ,
+                "DATABASE_URL": settings.database_url,
+                "INVENTORY_STRATEGY": "atomic",
+                **env,
+            },
+            stderr=stderr,
+        )
     try:
         yield process
     finally:

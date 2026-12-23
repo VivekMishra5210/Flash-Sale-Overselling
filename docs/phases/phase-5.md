@@ -1,6 +1,6 @@
 # Phase 5 — Orders + payments (plan)
 
-Status: **built and tested 2026-12-23; not committed yet (see Commits); the manual Razorpay run is open.** The result is at the end.
+Status: **built, tested and committed 2026-12-23 (see Commits); not pushed; the manual Razorpay run is open.** The result is at the end.
 Source: `docs/plan.md` §6, §8.2, §8.4, §8.5, §11 Phase 5; decisions D4, D8,
 D9, D16. Rules: `CLAUDE.md`. Razorpay facts were read in its official docs on 2026-12-23 and are linked where used.
 
@@ -167,21 +167,26 @@ manual-run guide · 59 ADR-0004, docs and report
 
 ## The journey with an unhappy provider
 **In the test suite** (`tests/integration/test_journey.py`): 70 buyers, 30 units, holds of 2 s, 30% failed attempts, 20% doubled webhooks, 25% of
-webhooks 3 s late, so after the hold. Every checkout is sent twice at once. One run each; the numbers vary between runs.
+webhooks 3 s late, so after the hold. Every checkout is sent twice at once. The expiry worker is the real one, in its own process, as in
+production. One run each; the numbers vary between runs.
 
-| Strategy | Captured / failed payments | Webhooks doubled / late | Orders paid / to refund / unpaid | Invariants |
-|---|---|---|---|---|
-| `local_lock` | 41 / 17 | 10 / 14 | 30 / 11 / 4 | all hold |
-| `pessimistic` | 42 / 17 | 10 / 14 | 30 / 12 / 6 | all hold |
-| `atomic` | 43 / 17 | 10 / 14 | 30 / 13 / 7 | all hold |
-| `optimistic` | 41 / 17 | 10 / 14 | 30 / 11 / 20 | all hold |
+| Strategy | Captured / failed payments | Webhooks doubled / late | Orders paid / to refund / unpaid | Returned units lost | Invariants |
+|---|---|---|---|---|---|
+| `pessimistic` | 43 / 17 | 10 / 14 | 30 / 13 / 4 | 0 | all hold |
+| `atomic` | 42 / 17 | 10 / 14 | 30 / 12 / 4 | 0 | all hold |
+| `optimistic` | 47 / 18 | 11 / 14 | 30 / 17 / 10 | 0 | all hold |
+| `local_lock` | 32 / 14 | 9 / 13 | 15 / 17 / 3 | **15 of 30** | **I2 and I5 violated, as expected** |
 
-`local_lock` holds here only because the test makes expiry take the same in-process lock. The real expiry worker is another process, so
-with `local_lock` a real stack can still lose returned units (known since Phase 3). My first version of this test missed that and
-failed once in a full run, with 3 units held by nobody. Forcing an expiry into the middle of a reserve gives exactly that result
-without the lock, and correct counters with it.
+**`local_lock` is expected to fail here**, as `naive` is expected to oversell. Its lock exists only inside the API process, so it does not
+stop the expiry worker. A reserve reads the counters, the worker returns units, and the reserve writes its old numbers back: the units stay
+counted as held, but nobody holds them. They are lost, not sold twice, and every captured payment is still accounted for. The test asserts
+exactly this: at least one unit lost, and I2 and I5 violated and nothing else. As in the `naive` tests, a pause (100 ms) between the read
+and the write makes sure that the two overlap; without it the loss is rare, so the number of lost units says nothing about a real sale.
+Ten more runs lost 14 to 16 units each, always with the same two violations; two more runs of each correct strategy lost none.
 
-`optimistic`: 13 more buyers got `410 HOLD_EXPIRED` at checkout, because its retries took longer than these very short holds, and 6
+Until commit 59 this test ran expiry inside the API process, and there it shared the lock. That hid the problem; 59a corrects it.
+
+`optimistic`: one more buyer got `410 HOLD_EXPIRED` at checkout, because its retries took longer than these very short holds, and 5
 webhooks were refused with `503` and accepted when repeated.
 
 **On the real containers**, over HTTP, with the real expiry worker and a database of its own (holds of 5 s, 20% of webhooks 8 s late):
@@ -207,20 +212,20 @@ webhooks were refused with `503` and accepted when repeated.
 it). That is the manual run.
 
 ## Commits
-None yet. The branch `phase-5-orders-payments` did not exist, locally or on `origin`, and creating or switching branches is yours. Each step
-was checked on its own and kept as a snapshot, in this order:
+On branch `phase-5-orders-payments`, not pushed. Every commit passed lint, types and all tests.
 
-| Step | Message |
+| Commit | Message |
 |---|---|
-| 51 | 51 - add order, payment, webhook and outbox tables and correct the plan |
-| 52 | 52 - let strategies sell a hold and end a single overdue one |
-| 53 | 53 - add the payment provider interface and the mock payment service |
-| 54 | 54 - add checkout: one order per hold, provider called outside any transaction |
-| 55 | 55 - handle payment webhooks, late payments and refunds |
-| 56 | 56 - close unpaid orders in the expiry worker and check I4 |
-| 57 | 57 - run the whole journey with failing payments and late or repeated webhooks |
-| 58 | 58 - add the Razorpay provider and a dev-only checkout page |
-| 59 | 59 - write ADR-0004 and the Phase 5 report |
+| `6549729` | 51 - add order, payment, webhook and outbox tables and correct the plan |
+| `70bca16` | 52 - let strategies sell a hold and end a single overdue one |
+| `59eab9d` | 53 - add the payment provider interface and the mock payment service |
+| `b13f6eb` | 54 - add checkout: one order per hold, provider called outside any transaction |
+| `3e4c557` | 55 - handle payment webhooks, late payments and refunds |
+| `d3378ba` | 56 - close unpaid orders in the expiry worker and check I4 |
+| `f63243b` | 57 - run the whole journey with failing payments and late or repeated webhooks |
+| `1e6d2c1` | 58 - add the Razorpay provider and a dev-only checkout page |
+| `b3dc3a6` | 59 - write ADR-0004 and the Phase 5 report |
+| (this one) | 59a - run expiry as its own process in the journey test and expect local_lock to lose units |
 
 ## Manual Razorpay test (about 20 minutes)
 Test mode only: no real money moves.
@@ -332,8 +337,9 @@ A hold can now be paid and becomes a confirmed order exactly once, even if the p
 ## Testing
 - `make lint typecheck test`: 321 tests pass
 - Concurrency suite: 20 of 20 runs pass
-- Whole journey with 30% failed attempts, 20% duplicate webhooks and webhooks after hold expiry: all invariants hold for the four
-  non-naive strategies (`local_lock` only as a single process), and every captured payment is on a paid order or marked for refund
+- Whole journey with 30% failed attempts, 20% duplicate webhooks and webhooks after hold expiry: all invariants hold for
+  `pessimistic`, `atomic` and `optimistic`, with the expiry worker as a separate process. `local_lock` loses returned units there, and
+  the test expects that. With all four, every captured payment is on a paid order or marked for refund
 - Razorpay is never called by tests. **The manual test-mode run is still open**, see `docs/phases/phase-5.md`
 
 ## Deploying
