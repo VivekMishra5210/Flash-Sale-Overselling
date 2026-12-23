@@ -67,11 +67,14 @@ async def try_acquire(sessions: Sessions, request: IdempotentRequest) -> str:
 async def finish(
     sessions: Sessions, lease: Lease, pause: asyncio.Event | None = None
 ) -> dict[str, object]:
-    """The final transaction: reserve a unit and store the answer. `pause` keeps it open."""
+    """The final transaction: reserve a unit and store the answer. `pause` stops it between the
+    ownership check and the first change, where a takeover would do the most damage."""
     command = await command_for(sessions, lease.request.sale_id, lease.request.customer_id)
     async with sessions() as session, session.begin():
 
         async def reserve() -> ReservationResponse:
+            if pause is not None:
+                await pause.wait()
             assert await AtomicStrategy().reserve(session, command) == Reserved()
             return ReservationResponse(
                 id=command.reservation_id,
@@ -83,8 +86,6 @@ async def finish(
             )
 
         outcome = await complete_lease(session, lease, 201, reserve)
-        if pause is not None:
-            await pause.wait()
     return outcome.body
 
 
@@ -175,16 +176,17 @@ async def test_late_owner_cannot_abandon_the_new_owners_lease(
     await assert_one_reservation(sessionmaker, request_)
 
 
-async def test_no_takeover_while_the_owner_is_committing(
+async def test_no_takeover_once_the_owner_is_finishing(
     sessionmaker: Sessions, request_: IdempotentRequest
 ) -> None:
-    """The lease runs out, but its owner is already in the final transaction."""
+    """The lease runs out, but its owner is already in the final transaction. Without a row lock a
+    duplicate could take over and finish as well."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("app.services.idempotency.LEASE", timedelta(milliseconds=50))
         lease = await acquired(sessionmaker, request_)
     await asyncio.sleep(0.06)  # nobody took over, so the owner may still finish
-    commit = asyncio.Event()
-    owner = asyncio.create_task(finish(sessionmaker, lease, pause=commit))
+    go_on = asyncio.Event()
+    owner = asyncio.create_task(finish(sessionmaker, lease, pause=go_on))
     async with asyncio.timeout(5):
         while True:  # until the owner has locked the key
             async with sessionmaker() as session, session.begin():
@@ -198,7 +200,7 @@ async def test_no_takeover_while_the_owner_is_committing(
             await asyncio.sleep(0.01)
     duplicate = asyncio.create_task(try_acquire(sessionmaker, request_))
     await wait_until_blocked(sessionmaker)
-    commit.set()
+    go_on.set()
     await owner
     assert await duplicate == "ANSWER"
     await assert_one_reservation(sessionmaker, request_)
