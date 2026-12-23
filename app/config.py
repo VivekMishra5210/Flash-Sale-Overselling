@@ -4,14 +4,15 @@ Every variable here is documented in `.env.example`.
 """
 
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 StrategyName = Literal["naive", "local_lock", "pessimistic", "atomic", "optimistic"]
 Environment = Literal["dev", "test", "ci", "prod"]
+ProviderName = Literal["mock"]
 
 
 class Settings(BaseSettings):
@@ -52,6 +53,13 @@ class Settings(BaseSettings):
     idempotency_retention_hours: int = Field(default=24, ge=1)
     idempotency_cleanup_interval_ms: int = Field(default=60_000, ge=10, le=3_600_000)
 
+    # Payments. Only the configured provider's webhook route accepts anything.
+    payment_provider: ProviderName = "mock"
+    # Per call; there are two attempts. Together they must stay far below the 30 s lease.
+    payment_timeout_s: float = Field(default=5, gt=0, le=10)
+    mock_payment_url: str = "http://localhost:8001"
+    mock_webhook_secret: SecretStr = SecretStr("dev-mock-webhook-secret")
+
     # Unset or empty = the /admin routes do not exist.
     admin_token: SecretStr | None = None
 
@@ -67,6 +75,13 @@ class Settings(BaseSettings):
         if not value.startswith("postgresql+asyncpg://"):
             raise ValueError("DATABASE_URL must use the postgresql+asyncpg:// scheme")
         return value
+
+    @model_validator(mode="after")
+    def _no_mock_payments_in_production(self) -> Self:
+        # Its secret is public, so anyone could send "paid" webhooks.
+        if self.environment == "prod" and self.payment_provider == "mock":
+            raise ValueError("PAYMENT_PROVIDER=mock is not allowed when ENVIRONMENT=prod")
+        return self
 
 
 @lru_cache

@@ -1,0 +1,72 @@
+"""Client for our own `mock_payment` service."""
+
+import json
+import uuid
+from collections.abc import Mapping
+
+import httpx
+from pydantic import BaseModel, StrictInt, ValidationError
+
+from app.core.security import hmac_sha256_hex, tokens_match
+from app.services.payments.base import (
+    EventKind,
+    HttpProvider,
+    InvalidSignature,
+    InvalidWebhook,
+    PaymentEvent,
+    without_personal_data,
+)
+
+SIGNATURE_HEADER = "X-Mock-Signature"
+EVENT_ID_HEADER = "X-Mock-Event-Id"
+KINDS = {"payment.captured": EventKind.CAPTURED, "payment.failed": EventKind.FAILED}
+
+
+class _Payment(BaseModel):
+    id: str
+    order_id: str
+    amount: StrictInt
+    currency: str
+
+
+class _Webhook(BaseModel):
+    event: str
+    payment: _Payment
+
+
+class MockProvider(HttpProvider):
+    name = "mock"
+
+    def __init__(self, client: httpx.AsyncClient, timeout_s: float, webhook_secret: str) -> None:
+        super().__init__(client, timeout_s)
+        self._webhook_secret = webhook_secret
+
+    async def create_order(self, order_id: uuid.UUID, amount_paise: int, currency: str) -> str:
+        response = await self._send(
+            "POST",
+            "/orders",
+            json={"amount": amount_paise, "currency": currency, "receipt": str(order_id)},
+        )
+        return self._order_id(response, order_id, amount_paise, currency)
+
+    def parse_webhook(self, headers: Mapping[str, str], body: bytes) -> PaymentEvent | None:
+        expected = hmac_sha256_hex(self._webhook_secret, body)
+        if not tokens_match(headers.get(SIGNATURE_HEADER, ""), expected):
+            raise InvalidSignature
+        try:
+            webhook = _Webhook.model_validate_json(body)
+            event_id = headers[EVENT_ID_HEADER]
+        except (ValidationError, KeyError) as exc:
+            raise InvalidWebhook(type(exc).__name__) from exc
+        kind = KINDS.get(webhook.event)
+        if kind is None:
+            return None
+        return PaymentEvent(
+            event_id=event_id,
+            kind=kind,
+            payment_id=webhook.payment.id,
+            provider_order_id=webhook.payment.order_id,
+            amount_paise=webhook.payment.amount,
+            currency=webhook.payment.currency,
+            payload=without_personal_data(json.loads(body)),
+        )
