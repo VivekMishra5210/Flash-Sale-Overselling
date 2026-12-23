@@ -1,6 +1,7 @@
 """SQLAlchemy models. Import every model module here so `Base.metadata` is complete for Alembic."""
 
 from app.db.models.base import Base
+from app.db.models.idempotency import IdempotencyKey, IdempotencyStatus
 from app.db.models.inventory import Inventory
 from app.db.models.ledger import InventoryLedger, LedgerEvent
 from app.db.models.product import Product
@@ -16,6 +17,8 @@ from app.db.models.tenant import Tenant
 
 __all__ = [
     "Base",
+    "IdempotencyKey",
+    "IdempotencyStatus",
     "Inventory",
     "InventoryLedger",
     "LedgerEvent",
