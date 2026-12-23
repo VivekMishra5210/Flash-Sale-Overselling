@@ -75,6 +75,9 @@ async def create_reservation(
             ),
             201,
             lambda: _reserve(session, strategy, sale, in_window, expires_at, customer_id, quantity),
+            known_rejection=(
+                _sold_out() if sale.status == SaleStatus.SOLD_OUT and in_window else None
+            ),
         )
     outcome.raise_if_rejected()
     return CreatedReservation(
@@ -91,8 +94,6 @@ async def _reserve(
     customer_id: str,
     quantity: int,
 ) -> ReservationResponse:
-    if sale.status == SaleStatus.SOLD_OUT and in_window:
-        raise _sold_out()
     if sale.status != SaleStatus.LIVE or not in_window:
         # Not a Rejection: a buyer who was a second early may retry with the same key (D28).
         raise AppError(

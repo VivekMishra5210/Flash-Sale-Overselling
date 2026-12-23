@@ -61,11 +61,16 @@ async def run_in_transaction(
     request: IdempotentRequest,
     success_code: int,
     operation: Callable[[], Awaitable[BaseModel]],
+    known_rejection: Rejection | None = None,
 ) -> Outcome:
     """Run `operation` once per key, inside the caller's open transaction.
 
     A `Rejection` is an answer like any other: it is stored, and the caller commits it. Any other
-    exception propagates and rolls the key back, so the client can try again with the same key."""
+    exception propagates and rolls the key back, so the client can try again with the same key.
+
+    `known_rejection`: the answer for a new key is already certain, so it is stored with the key in
+    one statement and `operation` does not run. Most requests of a flash sale end like this."""
+    known = _rejected(known_rejection) if known_rejection else None
     # The row's IN_PROGRESS state is never visible to others: it is completed before the commit.
     # A concurrent duplicate waits here until this transaction ends (test_postgres_locking.py).
     claimed = await session.scalar(
@@ -76,14 +81,18 @@ async def run_in_transaction(
             key=request.key,
             sale_id=request.sale_id,
             request_hash=request.request_hash,
-            status=IdempotencyStatus.IN_PROGRESS,
-            locked_until=func.now(),
+            status=IdempotencyStatus.COMPLETED if known else IdempotencyStatus.IN_PROGRESS,
+            locked_until=None if known else func.now(),
+            response_code=known.code if known else None,
+            response_body=known.body if known else None,
         )
         .on_conflict_do_nothing()
         .returning(IdempotencyKey.key)
     )
     if claimed is None:
         return await _stored_outcome(session, request)
+    if known:
+        return known
     try:
         outcome = Outcome(success_code, (await operation()).model_dump(mode="json"), False)
     except Rejection as exc:
