@@ -20,6 +20,7 @@ from app.strategies.base import (
     InventoryStrategy,
     ReserveCommand,
     Reserved,
+    ReserveResult,
     SaleClosed,
     SoldOut,
     StockUnavailable,
@@ -43,50 +44,149 @@ async def create_reservation(
     quantity: int,
     idempotency_key: str,
 ) -> CreatedReservation:
+    if strategy.in_redis:
+        return await _create_in_redis(
+            session,
+            strategy,
+            sale_id=sale_id,
+            customer_id=customer_id,
+            quantity=quantity,
+            idempotency_key=idempotency_key,
+        )
     # Transaction: idempotency key + sale check + counter change + reservation row + stored answer.
     # Any error raised inside the block rolls everything back; leaving it normally commits. The
     # strategy's guard is entered first and left last, so `local_lock` still holds its lock while
     # the commit runs.
     async with strategy.guard(sale_id), session.begin():
-        # Times come from the database clock. A hold never outlives its sale.
-        ttl = func.make_interval(0, 0, 0, 0, 0, 0, Sale.hold_ttl_seconds)
-        row = (
-            await session.execute(
-                select(
-                    Sale,
-                    (Sale.starts_at <= func.now()) & (Sale.ends_at > func.now()),
-                    func.least(func.now() + ttl, Sale.ends_at, type_=DateTime(timezone=True)),
-                ).where(Sale.id == sale_id)
-            )
-        ).one_or_none()
-        if row is None:  # without a sale there is no tenant to store a key for
-            raise sale_not_found(sale_id)
-        sale, in_window, expires_at = row
-        structlog.contextvars.bind_contextvars(sale_id=str(sale.id), tenant_id=str(sale.tenant_id))
+        sale, in_window, expires_at = await _read_sale(session, sale_id)
 
         # The key comes before every check on the sale: a buyer whose first answer got lost must
         # still receive it after the sale has sold out or ended.
         outcome = await idempotency.run_in_transaction(
             session,
-            idempotency.IdempotentRequest(
-                tenant_id=sale.tenant_id,
-                customer_id=customer_id,
-                key=idempotency_key,
-                sale_id=sale.id,
-                request_hash=idempotency.hash_request(
-                    "POST", f"/v1/sales/{sale.id}/reservations", {"quantity": quantity}
-                ),
-            ),
+            _request(sale, customer_id, quantity, idempotency_key),
             201,
             lambda: _reserve(session, strategy, sale, in_window, expires_at, customer_id, quantity),
             known_rejection=(
                 _sold_out() if sale.status == SaleStatus.SOLD_OUT and in_window else None
             ),
         )
+    return _created(outcome)
+
+
+async def _create_in_redis(
+    session: AsyncSession,
+    strategy: InventoryStrategy,
+    *,
+    sale_id: uuid.UUID,
+    customer_id: str,
+    quantity: int,
+    idempotency_key: str,
+) -> CreatedReservation:
+    """The stock is not in Postgres, so no transaction can cover both it and the key. Hence a lease
+    (ADR-0003), and a reservation id that is saved before Redis hears of it (ADR-0002): whoever
+    continues after a crash uses the same id, and Redis then finds the reservation it has made."""
+    async with session.begin():
+        sale, in_window, expires_at = await _read_sale(session, sale_id)
+    request = _request(sale, customer_id, quantity, idempotency_key)
+
+    # `sales.status` may lag behind Redis, so SOLD_OUT here only means that the sale is running.
+    # No key is saved for a sale that is not: a saved one tells `warm` that units may be gone.
+    if sale.status not in (SaleStatus.LIVE, SaleStatus.SOLD_OUT) or not in_window:
+        return _created(await _stored_or_raise(session, request, _sale_not_live()))
+    try:
+        if sale.stock_epoch is None:
+            logger.error("sale_not_in_redis")
+            raise StockUnavailable
+        sold_out = await strategy.is_sold_out(sale.stock_epoch)
+    except StockUnavailable as unavailable:
+        return _created(await _stored_or_raise(session, request, unavailable))
+
+    # Transaction 1: the lease. For most buyers the answer is already certain and is stored here.
+    lease = await idempotency.acquire_lease(
+        session,
+        request,
+        reservation_id=uuid.uuid4(),
+        known_rejection=_sold_out() if sold_out else None,
+    )
+    if isinstance(lease, idempotency.Outcome):
+        return _created(lease)
+    assert lease.reservation_id is not None
+    command = ReserveCommand(
+        sale_id=sale.id,
+        tenant_id=sale.tenant_id,
+        customer_id=customer_id,
+        quantity=quantity,
+        reservation_id=lease.reservation_id,
+        expires_at=expires_at,  # not used: Redis sets the deadline by its own clock
+        per_customer_limit=sale.per_customer_limit,
+        stock_epoch=sale.stock_epoch,
+    )
+    try:
+        # No transaction, and so no database connection, is held during this call.
+        result = await strategy.reserve(session, command)
+
+        async def answer() -> ReservationResponse:
+            return _answer(command, result)
+
+        # Transaction 2: the stored answer, if the lease is still ours.
+        async with session.begin():
+            outcome = await idempotency.complete_lease(session, lease, 201, answer)
+    except Exception:
+        await idempotency.expire_lease(session, lease)
+        raise
+    return _created(outcome)
+
+
+async def _stored_or_raise(
+    session: AsyncSession, request: idempotency.IdempotentRequest, otherwise: AppError
+) -> idempotency.Outcome:
+    """A buyer whose first answer got lost must receive it even when nothing can be sold."""
+    outcome = await idempotency.find_outcome(session, request)
+    if outcome is None:
+        raise otherwise
+    return outcome
+
+
+def _created(outcome: idempotency.Outcome) -> CreatedReservation:
     outcome.raise_if_rejected()
     return CreatedReservation(
         ReservationResponse.model_validate(outcome.body), replayed=outcome.replayed
     )
+
+
+def _request(
+    sale: Sale, customer_id: str, quantity: int, idempotency_key: str
+) -> idempotency.IdempotentRequest:
+    return idempotency.IdempotentRequest(
+        tenant_id=sale.tenant_id,
+        customer_id=customer_id,
+        key=idempotency_key,
+        sale_id=sale.id,
+        request_hash=idempotency.hash_request(
+            "POST", f"/v1/sales/{sale.id}/reservations", {"quantity": quantity}
+        ),
+    )
+
+
+async def _read_sale(session: AsyncSession, sale_id: uuid.UUID) -> tuple[Sale, bool, datetime]:
+    """The sale, whether now is between its start and end, and when a hold made now would end.
+    Times come from the database clock. A hold never outlives its sale."""
+    ttl = func.make_interval(0, 0, 0, 0, 0, 0, Sale.hold_ttl_seconds)
+    row = (
+        await session.execute(
+            select(
+                Sale,
+                (Sale.starts_at <= func.now()) & (Sale.ends_at > func.now()),
+                func.least(func.now() + ttl, Sale.ends_at, type_=DateTime(timezone=True)),
+            ).where(Sale.id == sale_id)
+        )
+    ).one_or_none()
+    if row is None:  # without a sale there is no tenant to store a key for
+        raise sale_not_found(sale_id)
+    sale, in_window, expires_at = row
+    structlog.contextvars.bind_contextvars(sale_id=str(sale.id), tenant_id=str(sale.tenant_id))
+    return sale, in_window, expires_at
 
 
 async def _reserve(
@@ -115,7 +215,10 @@ async def _reserve(
         expires_at=expires_at,
         per_customer_limit=sale.per_customer_limit,
     )
-    result = await strategy.reserve(session, command)
+    return _answer(command, await strategy.reserve(session, command))
+
+
+def _answer(command: ReserveCommand, result: ReserveResult) -> ReservationResponse:
     match result:
         case Reserved():
             return ReservationResponse(
@@ -124,7 +227,7 @@ async def _reserve(
                 customer_id=command.customer_id,
                 quantity=command.quantity,
                 status=ReservationStatus.HELD,
-                expires_at=command.expires_at,
+                expires_at=result.expires_at or command.expires_at,
             )
         case SoldOut():
             raise _sold_out()
@@ -133,7 +236,7 @@ async def _reserve(
                 code="CUSTOMER_LIMIT_REACHED",
                 status=409,
                 title="Customer limit reached",
-                detail=f"At most {sale.per_customer_limit} unit(s) per customer in this sale.",
+                detail=f"At most {command.per_customer_limit} unit(s) per customer in this sale.",
             )
         case Conflict():
             raise AppError(
