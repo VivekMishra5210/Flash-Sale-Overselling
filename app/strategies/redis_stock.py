@@ -268,7 +268,15 @@ class EventStream:
     async def read(self, limit: int) -> list[tuple[str, dict[str, str]]]:
         """The oldest entries that are not acknowledged; only if there are none, new ones."""
         for start in ("0", ">"):
-            streams = await self._redis.xreadgroup(GROUP, "persister", {EVENTS: start}, count=limit)
+            try:
+                streams = await self._redis.xreadgroup(
+                    GROUP, "persister", {EVENTS: start}, count=limit
+                )
+            except ResponseError as exc:
+                if "NOGROUP" not in str(exc):
+                    raise
+                await self.create_group()  # the first read on this Redis
+                return await self.read(limit)
             entries = [entry for _, found in streams or [] for entry in found]
             if entries:
                 return entries
