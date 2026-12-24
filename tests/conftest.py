@@ -29,6 +29,7 @@ from app.db.session import create_engine, create_sessionmaker
 from app.main import create_app
 from app.services.ledger import create_inventory
 from app.services.payments.base import PaymentProvider
+from app.strategies.redis_lua import RedisLuaStrategy
 
 ADMIN_TOKEN = "test-admin-token"
 
@@ -139,6 +140,11 @@ async def redis(settings: Settings) -> AsyncIterator[Redis]:
     await client.flushdb()
     yield client
     await client.aclose()
+
+
+@pytest.fixture
+def redis_lua(redis: Redis) -> RedisLuaStrategy:
+    return RedisLuaStrategy(redis, key_retention=timedelta(hours=24), require_persistence=False)
 
 
 class SaleFactory(Protocol):

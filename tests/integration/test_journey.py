@@ -254,7 +254,7 @@ async def test_local_lock_loses_units_returned_by_the_expiry_worker(
     A reserve that read the counters before an expiry writes them back after it.
 
     As in the naive tests, a pause between the read and the write makes sure that they overlap."""
-    monkeypatch.setattr(main, "create_strategy", lambda _: LocalLockStrategy(race_delay_ms=100))
+    monkeypatch.setattr(main, "create_strategy", lambda *_: LocalLockStrategy(race_delay_ms=100))
     chosen = settings.model_copy(update={"inventory_strategy": "local_lock"})
     journey = await run_journey(
         chosen, sessionmaker, await make_sale(units=30), tmp_path / "worker.log"

@@ -20,8 +20,12 @@ from app.strategies.base import (
     InventoryStrategy,
     ReserveCommand,
     Reserved,
+    SaleClosed,
     SoldOut,
+    StockUnavailable,
 )
+
+logger = structlog.stdlib.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,13 +99,12 @@ async def _reserve(
     quantity: int,
 ) -> ReservationResponse:
     if sale.status != SaleStatus.LIVE or not in_window:
-        # Not a Rejection: a buyer who was a second early may retry with the same key (D28).
-        raise AppError(
-            code="SALE_NOT_LIVE",
-            status=409,
-            title="Sale is not live",
-            detail="Reservations are only accepted while the sale is running.",
-        )
+        raise _sale_not_live()
+    if sale.stock_epoch is not None:
+        # Redis owns this stock, but this process runs a Postgres strategy. The counters in Postgres
+        # may be behind, so selling from them could oversell.
+        logger.error("wrong_strategy_for_sale", strategy=strategy.name)
+        raise StockUnavailable
 
     command = ReserveCommand(
         sale_id=sale.id,
@@ -140,6 +143,8 @@ async def _reserve(
                 detail="The reservation lost to concurrent requests; try again.",
                 extensions={"retryable": True},
             )
+        case SaleClosed():
+            raise _sale_not_live()
         case _:
             assert_never(result)
 
@@ -188,6 +193,16 @@ def reservation_not_found(reservation_id: uuid.UUID) -> AppError:
         status=404,
         title="Reservation not found",
         detail=f"You have no reservation {reservation_id}.",
+    )
+
+
+def _sale_not_live() -> AppError:
+    # Not a Rejection: a buyer who was a second early may retry with the same key (D28).
+    return AppError(
+        code="SALE_NOT_LIVE",
+        status=409,
+        title="Sale is not live",
+        detail="Reservations are only accepted while the sale is running.",
     )
 
 

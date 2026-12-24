@@ -11,6 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -46,8 +47,8 @@ Sessions = async_sessionmaker[AsyncSession]
 
 
 @pytest.fixture
-def context(settings: Settings, sessionmaker: Sessions) -> WorkerContext:
-    return WorkerContext(settings, sessionmaker, AtomicStrategy(), asyncio.Event())
+def context(settings: Settings, sessionmaker: Sessions, redis: Redis) -> WorkerContext:
+    return WorkerContext(settings, sessionmaker, AtomicStrategy(), asyncio.Event(), redis)
 
 
 async def set_times(
@@ -107,17 +108,19 @@ async def test_scheduler_catches_up_after_downtime(
 
 
 async def test_one_sale_that_cannot_warm_does_not_stop_the_others(
-    sessionmaker: Sessions, make_sale: SaleFactory, settings: Settings
+    sessionmaker: Sessions, make_sale: SaleFactory, settings: Settings, redis: Redis
 ) -> None:
     broken = await make_sale(status=SaleStatus.SCHEDULED, starts_in_s=-5)
     healthy = await make_sale(status=SaleStatus.SCHEDULED, starts_in_s=-5)
 
     class FailsForOne(AtomicStrategy):
-        async def warm(self, sale_id: uuid.UUID) -> None:
+        async def warm(self, session: AsyncSession, sale_id: uuid.UUID) -> None:
             if sale_id == broken:
                 raise RuntimeError("cannot warm")
 
-    await sale_scheduler.tick(WorkerContext(settings, sessionmaker, FailsForOne(), asyncio.Event()))
+    await sale_scheduler.tick(
+        WorkerContext(settings, sessionmaker, FailsForOne(), asyncio.Event(), redis)
+    )
     assert await sale_status(sessionmaker, broken) == SaleStatus.SCHEDULED
     assert await sale_status(sessionmaker, healthy) == SaleStatus.LIVE
 
@@ -136,7 +139,9 @@ async def test_one_damaged_sale_does_not_stop_expiry_of_the_others(
     assert (await report_for(sessionmaker, healthy)).snapshot.held_units == 0
     assert (await report_for(sessionmaker, damaged)).snapshot.held_units == 1  # rolled back
     # `naive` damages its own counters, so its expiry has to cope with them.
-    naive = WorkerContext(context.settings, sessionmaker, NaiveStrategy(), asyncio.Event())
+    naive = WorkerContext(
+        context.settings, sessionmaker, NaiveStrategy(), asyncio.Event(), context.redis
+    )
     await expiry_worker.tick(naive)
     assert (await report_for(sessionmaker, damaged)).snapshot.held_units == 0
 

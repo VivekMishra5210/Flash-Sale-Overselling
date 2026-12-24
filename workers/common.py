@@ -11,10 +11,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 import structlog
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, get_settings
 from app.core.logging import configure_logging
+from app.db.redis import create_redis
 from app.db.session import create_engine, create_sessionmaker
 from app.strategies.base import InventoryStrategy
 from app.strategies.factory import create_strategy
@@ -30,6 +32,7 @@ class WorkerContext:
     sessionmaker: async_sessionmaker[AsyncSession]
     strategy: InventoryStrategy
     stop: asyncio.Event  # ticks with several transactions check it between them
+    redis: Redis
 
 
 Tick = Callable[[WorkerContext], Awaitable[None]]
@@ -73,11 +76,15 @@ async def _run(name: str, jobs: Sequence[Job]) -> None:
     engine = create_engine(
         settings.database_url, pool_size=1
     )  # one transaction at a time, shared by the jobs
-    context = WorkerContext(settings, create_sessionmaker(engine), create_strategy(settings), stop)
+    redis = create_redis(settings.redis_url)
+    strategy = create_strategy(settings, redis)
+    context = WorkerContext(settings, create_sessionmaker(engine), strategy, stop, redis)
     logger.info("startup", strategy=settings.inventory_strategy)
     try:
+        await strategy.start()
         await run_jobs(context, jobs)
     finally:
+        await redis.aclose()
         await engine.dispose()
         logger.info("shutdown")
 

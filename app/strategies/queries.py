@@ -5,8 +5,11 @@ reservation -> inventory -> sale.
 """
 
 import uuid
+from collections.abc import Sequence
+from typing import Any
 
 from sqlalchemy import func, insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -60,6 +63,22 @@ async def record_hold(session: AsyncSession, command: ReserveCommand, remaining:
     )
     if remaining == 0:
         await change_sale_status(session, command.sale_id, SaleStatus.LIVE, SaleStatus.SOLD_OUT)
+
+
+async def upsert_reservations(session: AsyncSession, rows: Sequence[dict[str, Any]]) -> None:
+    """Copies of reservations that Redis owns. Several writers copy the same ones, in any order, so
+    a status only moves forward: from HELD to how the hold ended."""
+    if not rows:
+        return
+    insert_ = pg_insert(Reservation).values(sorted(rows, key=lambda row: str(row["id"])))
+    await session.execute(
+        insert_.on_conflict_do_update(
+            index_elements=[Reservation.id],
+            set_={"status": insert_.excluded.status, "updated_at": func.now()},
+            where=(Reservation.status == ReservationStatus.HELD)
+            & (insert_.excluded.status != ReservationStatus.HELD),
+        )
+    )
 
 
 async def change_sale_status(

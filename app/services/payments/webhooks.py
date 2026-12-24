@@ -44,6 +44,7 @@ from app.strategies.base import (
     InventoryStrategy,
     ReserveCommand,
     Reserved,
+    SaleClosed,
     SoldOut,
 )
 
@@ -298,6 +299,8 @@ async def _take_units_again(
             return RefundReason.SOLD_OUT
         case CustomerLimitReached():
             return RefundReason.CUSTOMER_LIMIT
+        case SaleClosed():
+            return RefundReason.SALE_OVER
         case Conflict():
             # Not a "no": the units may be there. Roll back and let the provider send it again.
             raise AppError(

@@ -10,7 +10,7 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
-StrategyName = Literal["naive", "local_lock", "pessimistic", "atomic", "optimistic"]
+StrategyName = Literal["naive", "local_lock", "pessimistic", "atomic", "optimistic", "redis_lua"]
 Environment = Literal["dev", "test", "ci", "prod"]
 ProviderName = Literal["mock", "razorpay"]
 

@@ -3,11 +3,14 @@ differs: these need no check, so one relative UPDATE is correct whatever `reserv
 
 Exactly one of them wins a hold: all change its status with a conditional UPDATE
 (`WHERE status = 'HELD'`), and stock moves only for the rows that UPDATE returned.
+
+All of them skip sales whose stock Redis owns. Postgres has copies of those holds, and a worker that
+runs with the wrong strategy must not end them.
 """
 
 import uuid
 
-from sqlalchemy import ColumnElement, Row, func, insert, select, update
+from sqlalchemy import ColumnElement, Row, exists, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -16,12 +19,17 @@ from app.db.models import (
     LedgerEvent,
     Reservation,
     ReservationStatus,
+    Sale,
     SaleStatus,
     hold_is_live,
     hold_is_overdue,
 )
 from app.strategies.base import InventoryStrategy
 from app.strategies.queries import change_sale_status
+
+
+def in_postgres() -> ColumnElement[bool]:
+    return exists().where(Sale.id == Reservation.sale_id, Sale.stock_epoch.is_(None))
 
 
 class PostgresStrategy(InventoryStrategy):
@@ -99,7 +107,7 @@ class PostgresStrategy(InventoryStrategy):
         return (
             await session.execute(
                 update(Reservation)
-                .where(Reservation.id == reservation_id, condition)
+                .where(Reservation.id == reservation_id, condition, in_postgres())
                 .values(status=status)
                 .returning(
                     Reservation.id,
@@ -113,7 +121,9 @@ class PostgresStrategy(InventoryStrategy):
 
     async def sales_with_due_holds(self, session: AsyncSession) -> list[uuid.UUID]:
         return list(
-            await session.scalars(select(Reservation.sale_id).where(hold_is_overdue()).distinct())
+            await session.scalars(
+                select(Reservation.sale_id).where(hold_is_overdue(), in_postgres()).distinct()
+            )
         )
 
     async def expire_due(self, session: AsyncSession, sale_id: uuid.UUID, limit: int) -> int:
@@ -122,7 +132,7 @@ class PostgresStrategy(InventoryStrategy):
         # NO KEY: foreign-key checks on a reservation must not make the worker skip it.
         claimed = (
             select(Reservation.id)
-            .where(Reservation.sale_id == sale_id, hold_is_overdue())
+            .where(Reservation.sale_id == sale_id, hold_is_overdue(), in_postgres())
             .order_by(Reservation.expires_at)
             .limit(limit)
             .with_for_update(skip_locked=True, key_share=True)

@@ -3,15 +3,21 @@
 The calling service owns the transaction: a strategy works on the session it is given and never
 commits or rolls back. That lets the service put other rows (idempotency key, ledger, outbox) in
 the same transaction as the counter change.
+
+`redis_lua` is the exception (ADR-0002): its stock changes happen in Redis at once, and a rollback
+does not undo them. Instead, all its methods can be repeated with the same reservation id.
 """
 
 import uuid
+from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import AppError
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,11 +29,12 @@ class ReserveCommand:
     reservation_id: uuid.UUID
     expires_at: datetime
     per_customer_limit: int
+    stock_epoch: uuid.UUID | None = None  # `sales.stock_epoch`: set if Redis owns the stock
 
 
 @dataclass(frozen=True, slots=True)
 class Reserved:
-    pass
+    expires_at: datetime | None = None  # if the strategy set the deadline itself
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,7 +52,36 @@ class Conflict:
     """Lost to concurrent writers after bounded retries; the client may try again."""
 
 
-ReserveResult = Reserved | SoldOut | CustomerLimitReached | Conflict
+@dataclass(frozen=True, slots=True)
+class SaleClosed:
+    """The sale ended, by the clock of the store that owns the stock."""
+
+
+ReserveResult = Reserved | SoldOut | CustomerLimitReached | Conflict | SaleClosed
+
+
+class StockUnavailable(AppError):
+    """The stock cannot be read or changed safely right now. Never means "sold out"."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="STOCK_UNAVAILABLE",
+            status=503,
+            title="Stock temporarily unavailable",
+            detail="Nothing was decided; try again with the same Idempotency-Key.",
+            extensions={"retryable": True},
+            headers={"Retry-After": "1"},
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RedisState:
+    """What Redis says about a sale, to compare with Postgres."""
+
+    available: int
+    held: int
+    sold: int
+    waiting_events: int  # in the stream, for all sales; 0 = Postgres has everything
 
 
 @dataclass(slots=True)
@@ -67,9 +103,29 @@ class InventoryStrategy(Protocol):
         """None for strategies that never retry."""
         return None
 
-    async def warm(self, sale_id: uuid.UUID) -> None:
-        """Prepare a sale before it goes live (e.g. load Redis counters)."""
+    @property
+    def in_redis(self) -> bool:
+        """Redis owns the stock, so nothing here is undone by a rollback."""
+        return False
+
+    @property
+    def resumed_payments(self) -> int | None:
+        """Payments finished by a repeated webhook, after Redis had sold the units but Postgres did
+        not commit. Since the process started; None if that cannot happen."""
         return None
+
+    async def start(self) -> None:
+        """Once per process, before the first use."""
+        return None
+
+    async def warm(self, session: AsyncSession, sale_id: uuid.UUID) -> None:
+        """Prepare a sale before it goes live. The caller has locked the sale. Never refills one
+        that may have sold something."""
+        return None
+
+    async def is_sold_out(self, stock_epoch: uuid.UUID) -> bool:
+        """`in_redis` only; the others go by `sales.status`."""
+        return False
 
     def guard(self, sale_id: uuid.UUID) -> AbstractAsyncContextManager[None]:
         """Entered by the service before the transaction and left after its commit or rollback."""
@@ -92,6 +148,28 @@ class InventoryStrategy(Protocol):
         changing nothing, if the hold is not live (any more). The service must be inside `guard()`.
         """
         ...
+
+    async def reserve_sold(self, session: AsyncSession, command: ReserveCommand) -> ReserveResult:
+        """For units that are already paid for: reserve and sell them, or change nothing."""
+        result = await self.reserve(session, command)
+        if isinstance(result, Reserved) and not await self.commit_sale(
+            session, command.reservation_id
+        ):
+            raise RuntimeError("a hold made in this transaction must be live")
+        return result
+
+    async def persist_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> None:
+        """Make sure Postgres has the reservation's row, with its current status. Only `in_redis`
+        strategies can be ahead of Postgres."""
+        return None
+
+    async def sold_in_redis(self, reservation_ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
+        """Those of the reservations that Redis has sold, whether or not Postgres knows it yet."""
+        return set()
+
+    async def redis_state(self, session: AsyncSession, sale_id: uuid.UUID) -> RedisState | None:
+        """None if Redis does not own the sale's stock."""
+        return None
 
     async def expire_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> bool:
         """Like `expire_due`, for one hold. False, changing nothing, unless it is overdue and still

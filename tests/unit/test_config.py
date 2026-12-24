@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.config import Settings, StrategyName
+from app.db.redis import create_redis
 from app.strategies.factory import create_strategy
 
 
@@ -31,4 +32,5 @@ def test_unknown_strategy_is_rejected() -> None:
 
 @pytest.mark.parametrize("name", get_args(StrategyName))
 def test_factory_builds_the_configured_strategy(name: StrategyName) -> None:
-    assert create_strategy(Settings(inventory_strategy=name)).name == name
+    redis = create_redis("redis://unused")  # does not connect
+    assert create_strategy(Settings(inventory_strategy=name), redis).name == name

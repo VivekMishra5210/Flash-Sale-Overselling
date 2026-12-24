@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
+from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -41,6 +42,7 @@ async def test_stock_returns_and_someone_else_can_buy_it(
     sessionmaker: Sessions,
     strategy: StrategyName,
     way: str,
+    redis: Redis,
 ) -> None:
     sale_id = await make_sale(units=1)
     chosen = settings.model_copy(update={"inventory_strategy": strategy})
@@ -54,7 +56,7 @@ async def test_stock_returns_and_someone_else_can_buy_it(
             assert await delete(client, created.json()["id"]) == 204
         else:
             await make_overdue(sessionmaker, sale_id=sale_id)
-            assert await expire(sessionmaker, create_strategy(chosen), sale_id) == 1
+            assert await expire(sessionmaker, create_strategy(chosen, redis), sale_id) == 1
 
         assert await sale_status(sessionmaker, sale_id) == SaleStatus.LIVE
         assert (await reserve(client, sale_id, "bob")).status_code == 201
@@ -91,7 +93,11 @@ async def test_confirmed_reservation_cannot_be_released(
 
 
 async def test_overdue_hold_is_expired_before_the_worker_sees_it(
-    client: AsyncClient, make_sale: SaleFactory, sessionmaker: Sessions, settings: Settings
+    client: AsyncClient,
+    make_sale: SaleFactory,
+    sessionmaker: Sessions,
+    settings: Settings,
+    redis: Redis,
 ) -> None:
     sale_id = await make_sale(units=5, per_customer_limit=1)
     first = (await reserve(client, sale_id)).json()["id"]
@@ -105,7 +111,7 @@ async def test_overdue_hold_is_expired_before_the_worker_sees_it(
     assert await delete(client, first) == 204
     report = await report_for(sessionmaker, sale_id)
     assert (report.snapshot.available, report.snapshot.held) == (3, 2)
-    assert await expire(sessionmaker, create_strategy(settings), sale_id) == 1
+    assert await expire(sessionmaker, create_strategy(settings, redis), sale_id) == 1
     report = await report_for(sessionmaker, sale_id)
     assert (report.snapshot.available, report.snapshot.held) == (4, 1)
     await assert_invariants(client, sale_id, reservations=2)

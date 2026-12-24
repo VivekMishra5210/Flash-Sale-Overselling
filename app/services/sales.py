@@ -84,7 +84,7 @@ async def create_sale(
             session, sale_id=sale.id, tenant_id=tenant_id, units=sale.total_units
         )
         if warm_now:
-            await strategy.warm(sale.id)
+            await strategy.warm(session, sale.id)
     return sale
 
 
@@ -170,7 +170,7 @@ async def warm_sale(session: AsyncSession, strategy: InventoryStrategy, sale_id:
         await create_inventory(
             session, sale_id=sale.id, tenant_id=sale.tenant_id, units=sale.total_units
         )
-        await strategy.warm(sale.id)
+        await strategy.warm(session, sale.id)
         sale.status = SaleStatus.WARMING
     return True
 
