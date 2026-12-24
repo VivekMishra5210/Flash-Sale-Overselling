@@ -17,11 +17,19 @@ from app.core.errors import AppError
 from app.services.invariants import InvariantReport, check_sale
 from app.services.orders import fail_unpaid_orders
 from app.services.sales import reset_sale
-from app.services.stream import persist_next
+from app.services.stream import lock_persister, persist_next
 from app.strategies.atomic import AtomicStrategy
 from app.strategies.redis_lua import RedisLuaStrategy
 from app.strategies.redis_stock import EventStream
-from tests.concurrency.helpers import Sessions, attempt, expire, hold, release, sale_status
+from tests.concurrency.helpers import (
+    Sessions,
+    attempt,
+    expire,
+    hold,
+    release,
+    sale_status,
+    wait_until_blocked,
+)
 from tests.concurrency.test_webhooks import CONFIRMED, deliver, ordered
 from tests.conftest import SaleFactory
 from tests.integration.test_redis_lua import state, warm
@@ -244,6 +252,26 @@ async def test_reset_starts_again_with_full_stock_and_nothing_from_before(
         found = await check_sale(session, sale_id, AtomicStrategy())
     assert found is not None
     assert found.ok, found.checks
+
+
+async def test_reset_waits_for_a_persister_that_is_writing(
+    sessionmaker: Sessions, make_sale: SaleFactory, replicas: list[RedisLuaStrategy]
+) -> None:
+    """Otherwise its counters, computed for the old stock, could land on the new one."""
+    sale_id = await make_sale(units=5)
+    await warm(sessionmaker, replicas[0], sale_id)
+
+    async def reset() -> None:
+        async with sessionmaker() as session:
+            await reset_sale(session, replicas[0], sale_id)
+
+    async with sessionmaker() as persister, persister.begin():
+        await lock_persister(persister)
+        resetting = asyncio.create_task(reset())
+        await wait_until_blocked(sessionmaker)
+        assert not resetting.done()
+    await asyncio.wait_for(resetting, timeout=5)
+    await settled(sessionmaker, replicas[0], sale_id)
 
 
 async def test_the_report_fails_while_redis_and_postgres_differ(

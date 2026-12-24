@@ -289,3 +289,21 @@ async def test_redis_must_be_safe_before_it_owns_stock(redis: Redis, settings: S
     with pytest.raises(StockUnavailable):
         await strict(dead).is_sold_out(uuid.uuid4())
     await dead.aclose()
+
+
+async def test_finished_reservations_outlive_every_key_that_could_be_repeated(
+    sessionmaker: Sessions, make_sale: SaleFactory, redis: Redis
+) -> None:
+    """A key saved in the last second of the sale can come back until the retention ends."""
+    retention = timedelta(hours=30)
+    strategy = RedisLuaStrategy(redis, key_retention=retention, require_persistence=False)
+    sale_id = await make_sale(units=5)
+    await warm(sessionmaker, strategy, sale_id)
+    command = await take(sessionmaker, strategy, sale_id)
+    async with sessionmaker() as session:
+        assert await strategy.release(session, command.reservation_id)
+        ends_at = (
+            await session.execute(select(Sale.ends_at).where(Sale.id == sale_id))
+        ).scalar_one()
+    for key in (f"fg:reservation:{command.reservation_id}", f"fg:{command.stock_epoch}:sale"):
+        assert await redis.expiretime(key) >= (ends_at + retention + timedelta(hours=1)).timestamp()

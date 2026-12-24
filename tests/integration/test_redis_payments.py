@@ -13,9 +13,11 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.core.errors import AppError
 from app.db.models import Order, Reservation, Sale
 from app.schemas.admin import InvariantsResponse
 from app.services import orders, outbox
+from app.services.checkout import start_checkout
 from app.services.payments import webhooks
 from app.services.stream import persist_next
 from app.strategies.atomic import AtomicStrategy
@@ -376,3 +378,28 @@ async def test_checkout_sees_how_the_hold_ended_in_redis(shop: Shop) -> None:
         await shop.checkout(str(uuid.uuid4())),
     ):
         assert (stranger.status_code, stranger.json()["code"]) == (404, "RESERVATION_NOT_FOUND")
+
+
+async def test_a_hold_that_ends_during_the_provider_call_is_not_offered_for_payment(
+    shop: Shop,
+) -> None:
+    """Redis knows at once. The row in Postgres, copied before the call, still says HELD."""
+    hold_id = uuid.UUID(await shop.hold(await shop.sale()))
+    provider = FakeProvider()
+
+    async def release() -> None:
+        async with shop.sessions() as session:
+            assert await shop.strategy.release(session, hold_id)
+
+    provider.during = release
+    async with shop.sessions() as session:
+        with pytest.raises(AppError) as refused:
+            await start_checkout(
+                session,
+                shop.strategy,
+                provider,
+                reservation_id=hold_id,
+                customer_id="a",
+                idempotency_key="k",
+            )
+    assert refused.value.code == "HOLD_RELEASED"
