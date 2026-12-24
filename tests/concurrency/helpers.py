@@ -66,6 +66,7 @@ async def command_for(
         reservation_id=uuid.uuid4(),
         expires_at=datetime.now(UTC) + timedelta(minutes=5),
         per_customer_limit=sale.per_customer_limit,
+        stock_epoch=sale.stock_epoch,
     )
 
 

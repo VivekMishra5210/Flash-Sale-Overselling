@@ -38,6 +38,7 @@ async def ordered(
     async with sessions() as session:
         started = await start_checkout(
             session,
+            strategy,
             FakeProvider(),
             reservation_id=hold_id,
             customer_id="a",

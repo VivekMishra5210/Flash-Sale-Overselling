@@ -1,0 +1,305 @@
+"""The stock of a sale in Redis: key names, and typed calls of the Lua scripts in `app/lua/`.
+
+Knows nothing about Postgres; `redis_lua.py` connects the two. Every change to a hold is one script,
+and every script is safe to repeat, so a timeout never has to be interpreted.
+
+The keys of a sale carry its epoch, not its id: after a reset it has a new epoch and so new keys,
+and a hold from before still points to the old ones.
+"""
+
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from redis.asyncio import Redis
+from redis.exceptions import ResponseError
+
+EVENTS = "fg:events"  # the stream; workers/stream_persister.py reads it
+GROUP = "postgres"
+_EPOCHS = "fg:epochs"  # hash: epoch -> sale id, for expiry
+
+_LUA = Path(__file__).parent.parent / "lua"
+
+
+class HoldStatus(StrEnum):
+    HELD = "HELD"
+    SOLD = "SOLD"
+    RELEASED = "RELEASED"
+    EXPIRED = "EXPIRED"
+
+
+class ReserveOutcome(StrEnum):
+    NEW = "NEW"
+    KNOWN = "KNOWN"  # an earlier call with the same reservation id already did it
+    MISSING = "MISSING"  # Redis does not have this sale
+    ENDED = "ENDED"
+    SOLD_OUT = "SOLD_OUT"
+    CUSTOMER_LIMIT = "CUSTOMER_LIMIT"
+
+
+@dataclass(frozen=True, slots=True)
+class ReserveAnswer:
+    outcome: ReserveOutcome
+    status: HoldStatus | None = None
+    expires_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SaleStock:
+    sale_id: uuid.UUID
+    tenant_id: uuid.UUID
+    units: int
+    customer_limit: int
+    hold_ttl_seconds: int
+    ends_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Hold:
+    id: uuid.UUID
+    epoch: uuid.UUID
+    sale_id: uuid.UUID
+    tenant_id: uuid.UUID
+    customer_id: str
+    quantity: int
+    expires_at: datetime
+    status: HoldStatus
+
+    @classmethod
+    def parse(cls, reservation_id: str | uuid.UUID, fields: dict[str, str], status: str) -> "Hold":
+        """From a reservation hash or a stream event, which use the same field names."""
+        return cls(
+            id=uuid.UUID(str(reservation_id)),
+            epoch=uuid.UUID(fields["epoch"]),
+            sale_id=uuid.UUID(fields["sale_id"]),
+            tenant_id=uuid.UUID(fields["tenant_id"]),
+            customer_id=fields["customer_id"],
+            quantity=int(fields["quantity"]),
+            expires_at=_from_ms(fields["expires_at_ms"]),
+            status=HoldStatus(status),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Counters:
+    available: int
+    held: int
+    sold: int
+
+
+def _to_ms(moment: datetime) -> int:
+    return int(moment.timestamp() * 1000)
+
+
+def _from_ms(milliseconds: str) -> datetime:
+    return datetime.fromtimestamp(int(milliseconds) / 1000, UTC)
+
+
+def _sale_key(epoch: uuid.UUID) -> str:
+    return f"fg:{epoch}:sale"
+
+
+def _holds_key(epoch: uuid.UUID) -> str:
+    return f"fg:{epoch}:holds"
+
+
+def _reservation_key(reservation_id: uuid.UUID) -> str:
+    return f"fg:reservation:{reservation_id}"
+
+
+def _keys(epoch: uuid.UUID, reservation_id: uuid.UUID, customer_id: str) -> list[str]:
+    """In the order that reserve.lua and end_hold.lua expect."""
+    return [
+        _reservation_key(reservation_id),
+        _sale_key(epoch),
+        _holds_key(epoch),
+        f"fg:{epoch}:customers",
+        f"fg:{epoch}:customer:{customer_id}",
+        EVENTS,
+    ]
+
+
+class RedisStock:
+    def __init__(self, redis: Redis, keep_after_end_s: int) -> None:
+        """`keep_after_end_s`: how long a sale's keys, finished reservations included, outlive the
+        sale. Longer than idempotency keys, so a late retry still finds its reservation."""
+        # redis-py types every reply as bytes or str; ours are str (decode_responses).
+        self._redis: Any = redis
+        self._keep_after_end_s = keep_after_end_s
+        self._create, self._reserve, self._end_hold = (
+            redis.register_script((_LUA / name).read_text())
+            for name in ("create.lua", "reserve.lua", "end_hold.lua")
+        )
+
+    async def create(self, epoch: uuid.UUID, sale: SaleStock) -> bool:
+        keep_until = int(sale.ends_at.timestamp()) + self._keep_after_end_s
+        created = await self._create(
+            keys=[_sale_key(epoch), _EPOCHS],
+            args=[
+                str(epoch),
+                str(sale.sale_id),
+                str(sale.tenant_id),
+                sale.units,
+                sale.customer_limit,
+                sale.hold_ttl_seconds * 1000,
+                _to_ms(sale.ends_at),
+                keep_until,
+            ],
+        )
+        return bool(created)
+
+    async def delete(self, epoch: uuid.UUID) -> None:
+        """The counters and the list of holds. What is left times out."""
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.delete(_sale_key(epoch), _holds_key(epoch), f"fg:{epoch}:customers")
+            pipe.hdel(_EPOCHS, str(epoch))
+            await pipe.execute()
+
+    async def exists(self, epoch: uuid.UUID) -> bool:
+        return bool(await self._redis.exists(_sale_key(epoch)))
+
+    async def sold_out(self, epoch: uuid.UUID) -> bool | None:
+        """None if Redis does not have the sale."""
+        flag = await self._redis.hget(_sale_key(epoch), "sold_out")
+        return None if flag is None else flag == "1"
+
+    async def reserve(
+        self,
+        epoch: uuid.UUID,
+        reservation_id: uuid.UUID,
+        customer_id: str,
+        quantity: int,
+        *,
+        sell: bool = False,
+    ) -> ReserveAnswer:
+        answer = await self._reserve(
+            keys=_keys(epoch, reservation_id, customer_id),
+            args=[str(epoch), str(reservation_id), customer_id, quantity, int(sell)],
+        )
+        outcome = ReserveOutcome(answer[0])
+        if len(answer) == 1:
+            return ReserveAnswer(outcome)
+        return ReserveAnswer(outcome, HoldStatus(answer[1]), _from_ms(answer[2]))
+
+    async def end_hold(
+        self, reservation_id: uuid.UUID, status: HoldStatus
+    ) -> tuple[bool, HoldStatus | None]:
+        """(did this call end it, its status now). The status is None if Redis does not know it."""
+        # What names the other keys never changes, so reading it first is safe.
+        epoch, customer_id = await self._redis.hmget(
+            _reservation_key(reservation_id), ["epoch", "customer_id"]
+        )
+        if epoch is None or customer_id is None:
+            return False, None
+        answer = await self._end_hold(
+            keys=_keys(uuid.UUID(epoch), reservation_id, customer_id),
+            args=[str(reservation_id), status.value],
+        )
+        return bool(answer[0]), HoldStatus(answer[1]) if len(answer) > 1 else None
+
+    async def find(self, reservation_id: uuid.UUID) -> Hold | None:
+        fields = await self._redis.hgetall(_reservation_key(reservation_id))
+        return Hold.parse(reservation_id, fields, fields["status"]) if fields else None
+
+    async def statuses(self, reservation_ids: Sequence[uuid.UUID]) -> list[HoldStatus | None]:
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for reservation_id in reservation_ids:
+                pipe.hget(_reservation_key(reservation_id), "status")
+            return [HoldStatus(status) if status else None for status in await pipe.execute()]
+
+    async def due_holds(self, epoch: uuid.UUID, limit: int) -> list[uuid.UUID]:
+        due = await self._redis.zrange(
+            _holds_key(epoch), "-inf", await self._now_ms(), byscore=True, offset=0, num=limit
+        )
+        return [uuid.UUID(reservation_id) for reservation_id in due]
+
+    async def customer_due_holds(self, epoch: uuid.UUID, customer_id: str) -> list[uuid.UUID]:
+        due = await self._redis.zrange(
+            f"fg:{epoch}:customer:{customer_id}", "-inf", await self._now_ms(), byscore=True
+        )
+        return [uuid.UUID(reservation_id) for reservation_id in due]
+
+    async def sales_with_due_holds(self) -> list[uuid.UUID]:
+        epochs = await self._redis.hgetall(_EPOCHS)
+        now = await self._now_ms()
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for epoch in epochs:
+                pipe.exists(_sale_key(uuid.UUID(epoch)))
+                pipe.zcount(_holds_key(uuid.UUID(epoch)), "-inf", now)
+            answers = await pipe.execute()
+        due = []
+        gone = []
+        for (epoch, sale_id), exists, overdue in zip(
+            epochs.items(), answers[::2], answers[1::2], strict=True
+        ):
+            if not exists:
+                gone.append(epoch)  # over long ago; an epoch is never used again
+            elif overdue:
+                due.append(uuid.UUID(sale_id))
+        if gone:
+            await self._redis.hdel(_EPOCHS, *gone)
+        return due
+
+    async def counters(self, epoch: uuid.UUID) -> Counters | None:
+        values = await self._redis.hmget(_sale_key(epoch), ["available", "held", "sold"])
+        if None in values:
+            return None
+        available, held, sold = (int(value) for value in values if value is not None)
+        return Counters(available, held, sold)
+
+    async def _now_ms(self) -> int:
+        seconds, microseconds = await self._redis.time()
+        return int(seconds) * 1000 + int(microseconds) // 1000
+
+
+class EventStream:
+    """The stream as its single reader sees it. All readers share one consumer name, so whoever
+    reads next gets what a dead one left unacknowledged."""
+
+    def __init__(self, redis: Redis) -> None:
+        self._redis: Any = redis
+        self._trim = redis.register_script((_LUA / "trim.lua").read_text())
+
+    async def create_group(self) -> None:
+        """From the first entry: what was written before the group existed counts too."""
+        try:
+            await self._redis.xgroup_create(EVENTS, GROUP, id="0", mkstream=True)
+        except ResponseError as exc:
+            if "BUSYGROUP" not in str(exc):  # it exists already
+                raise
+
+    async def read(self, limit: int) -> list[tuple[str, dict[str, str]]]:
+        """The oldest entries that are not acknowledged; only if there are none, new ones."""
+        for start in ("0", ">"):
+            try:
+                streams = await self._redis.xreadgroup(
+                    GROUP, "persister", {EVENTS: start}, count=limit
+                )
+            except ResponseError as exc:
+                if "NOGROUP" not in str(exc):
+                    raise
+                await self.create_group()  # the first read on this Redis
+                return await self.read(limit)
+            entries = [entry for _, found in streams or [] for entry in found]
+            if entries:
+                return entries
+        return []
+
+    async def acknowledge(self, entry_ids: Sequence[str]) -> None:
+        await self._redis.xack(EVENTS, GROUP, *entry_ids)
+        await self._trim(keys=[EVENTS], args=[GROUP])
+
+    async def waiting(self) -> int:
+        """Entries that Postgres may not have yet. 0 = drained."""
+        if not await self._redis.exists(EVENTS):
+            return 0
+        for group in await self._redis.xinfo_groups(EVENTS):
+            if group["name"] == GROUP:
+                # Redis cannot always tell the lag; then every entry counts.
+                unread = await self._redis.xlen(EVENTS) if group["lag"] is None else group["lag"]
+                return int(group["pending"]) + int(unread)
+        return int(await self._redis.xlen(EVENTS))

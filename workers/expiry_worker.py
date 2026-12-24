@@ -49,7 +49,9 @@ async def fail_unpaid_orders(context: WorkerContext) -> None:
     failed = ORDERS_PER_TRANSACTION
     while failed == ORDERS_PER_TRANSACTION and not context.stop.is_set():
         async with context.sessionmaker() as session, session.begin():
-            failed = await orders.fail_unpaid_orders(session, ORDERS_PER_TRANSACTION)
+            failed = await orders.fail_unpaid_orders(
+                session, context.strategy, ORDERS_PER_TRANSACTION
+            )
         if failed:
             logger.info("unpaid_orders_failed", count=failed)
 

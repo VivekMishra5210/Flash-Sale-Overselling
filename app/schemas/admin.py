@@ -15,6 +15,8 @@ class RuntimeConfig(BaseModel):
     # Since the process started; None if the strategy never retries.
     conflicts: int | None
     retries: int | None
+    # redis_lua: payments that only a repeated webhook could finish; None for the others.
+    resumed_payments: int | None = None
 
 
 class SnapshotOut(BaseModel):
@@ -40,8 +42,20 @@ class SnapshotOut(BaseModel):
     stored_successes_matched: int
     stored_checkouts: int
     stored_checkouts_matched: int
+    interrupted_payments: int = 0
     promised_units: int
     oversold_units: int
+
+
+class RedisOut(BaseModel):
+    """`redis_lua`: the counters that decide. `waiting_events` are not in Postgres yet."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    available: int
+    held: int
+    sold: int
+    waiting_events: int
 
 
 class CheckOut(BaseModel):
@@ -58,4 +72,5 @@ class InvariantsResponse(BaseModel):
     ok: bool
     snapshot: SnapshotOut
     checks: list[CheckOut]
+    redis: RedisOut | None = None
     runtime: RuntimeConfig

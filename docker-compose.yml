@@ -35,6 +35,20 @@ services:
   redis:
     image: redis:7-alpine
     profiles: [core]
+    # With redis_lua this is where the stock lives (ADR-0002): keep it on disk, never evict a key,
+    # and refuse writes when full instead of being killed by the system.
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - ${REDIS_APPENDFSYNC:-always}
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-512mb}
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - redisdata:/data
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
@@ -91,6 +105,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
 
   sale_scheduler:
     build: .
@@ -101,6 +117,23 @@ services:
       SCHEDULER_INTERVAL_MS: ${SCHEDULER_INTERVAL_MS:-1000}
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Writes to Postgres what redis_lua did in Redis. One works at a time, further ones stand by.
+  stream_persister:
+    build: .
+    command: ["python", "-m", "workers.stream_persister"]
+    profiles: [core]
+    environment:
+      <<: *app-env
+      PERSISTER_INTERVAL_MS: ${PERSISTER_INTERVAL_MS:-100}
+      PERSISTER_BATCH_SIZE: ${PERSISTER_BATCH_SIZE:-500}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   # Stands in for a real payment provider: its own service, with failures on demand.
@@ -127,3 +160,4 @@ services:
 
 volumes:
   pgdata:
+  redisdata:

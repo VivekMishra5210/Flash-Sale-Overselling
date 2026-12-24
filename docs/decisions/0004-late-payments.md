@@ -77,3 +77,7 @@ Our order id is the provider's `receipt`, so repeating the call returns the same
 
 Tests: `tests/integration/test_webhooks.py`, `test_checkout.py`, `test_journey.py`, `tests/concurrency/test_webhooks.py`,
 `test_checkout.py`, `test_commit_sale.py`, `test_payment_deadlocks.py`, `tests/unit/test_razorpay.py`, `test_mock_provider.py`.
+
+## Amendment (Phase 6): an unpaid order is closed by how its hold ended
+`fail_unpaid_orders` used the hold's deadline. With `redis_lua`, a hold may be sold in Redis while Postgres still says `HELD`, so the deadline proves nothing. For
+every strategy an order is now closed once its reservation is `EXPIRED` or `RELEASED`, and for `redis_lua` only if Redis has sold it nothing. See ADR-0002.

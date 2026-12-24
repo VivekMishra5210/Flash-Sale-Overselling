@@ -72,6 +72,7 @@ async def test_invariants_report_runtime_and_unchecked_items(
         "naive_race_delay_ms": 7,
         "conflicts": None,
         "retries": None,
+        "resumed_payments": None,
     }
     # Checks that do not exist yet must never be shown as passing.
     assert [c["id"] for c in body["checks"]] == [f"I{n}" for n in range(1, 8)]

@@ -27,6 +27,7 @@ from app.schemas.orders import CheckoutResponse
 from app.services import idempotency
 from app.services.payments.base import PaymentProvider, PaymentProviderError
 from app.services.reservations import reservation_not_found
+from app.strategies.base import InventoryStrategy
 
 logger = structlog.stdlib.get_logger(__name__)
 
@@ -52,6 +53,7 @@ class _OpenOrder:
 
 async def start_checkout(
     session: AsyncSession,
+    strategy: InventoryStrategy,
     provider: PaymentProvider,
     *,
     reservation_id: uuid.UUID,
@@ -59,6 +61,8 @@ async def start_checkout(
     idempotency_key: str,
 ) -> StartedCheckout:
     async with session.begin():
+        # With redis_lua the row may not be in Postgres yet, or not up to date.
+        await strategy.persist_hold(session, reservation_id)
         hold = (
             await session.execute(
                 select(Reservation.sale_id, Reservation.tenant_id, Reservation.customer_id).where(
@@ -87,7 +91,7 @@ async def start_checkout(
         outcome = lease
     else:
         try:
-            outcome = await _checkout(session, provider, lease, reservation_id)
+            outcome = await _checkout(session, strategy, provider, lease, reservation_id)
         except Exception:
             # Nothing final was decided, so the same key may try again at once.
             await idempotency.abandon_lease(session, lease)
@@ -98,6 +102,7 @@ async def start_checkout(
 
 async def _checkout(
     session: AsyncSession,
+    strategy: InventoryStrategy,
     provider: PaymentProvider,
     lease: idempotency.Lease,
     reservation_id: uuid.UUID,
@@ -123,7 +128,7 @@ async def _checkout(
             session,
             lease,
             201,
-            lambda: _finish(session, provider, reservation_id, order, provider_order_id),
+            lambda: _finish(session, strategy, provider, reservation_id, order, provider_order_id),
         )
 
 
@@ -187,6 +192,7 @@ async def _find_or_create_order(
 
 async def _finish(
     session: AsyncSession,
+    strategy: InventoryStrategy,
     provider: PaymentProvider,
     reservation_id: uuid.UUID,
     order: _OpenOrder | None,
@@ -201,6 +207,8 @@ async def _finish(
             .values(provider_order_id=provider_order_id)
             .execution_options(synchronize_session=False)
         )
+    # Again: the hold may have ended during the provider call. After the order, for the lock order.
+    await strategy.persist_hold(session, reservation_id)
     hold = (
         await session.execute(
             select(

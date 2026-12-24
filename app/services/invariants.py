@@ -1,6 +1,9 @@
 """The invariant checks (plan §5). The only implementation: the admin endpoint, the
 `benchmark/invariant.py` CLI, the burst and the tests all use it.
 
+With `redis_lua`, Postgres shows an earlier moment until the event stream is empty. Checks that
+compare counters with rows are only meaningful then; R1 says whether both stores agree.
+
 The counters alone cannot reveal the naive bug: a lost update leaves a row that still adds up. So
 the counters are compared with the `reservations` rows, which record what buyers were promised.
 """
@@ -17,6 +20,7 @@ from app.db.models import (
     IdempotencyKey,
     Inventory,
     InventoryLedger,
+    LedgerEvent,
     Order,
     OrderStatus,
     Payment,
@@ -26,6 +30,7 @@ from app.db.models import (
     Sale,
     counts_towards_limit,
 )
+from app.strategies.base import InventoryStrategy, RedisState, StockUnavailable
 
 
 class CheckStatus(StrEnum):
@@ -71,6 +76,9 @@ class SaleSnapshot:
     # order however often it is checked out.
     stored_checkouts: int
     stored_checkouts_matched: int
+    # redis_lua: holds that Redis sold but whose payment is not recorded. Normally only for a
+    # moment; one that stays is waiting for the provider to repeat its webhook.
+    interrupted_payments: int = 0
 
     @property
     def promised_units(self) -> int:
@@ -86,15 +94,35 @@ class InvariantReport:
     sale_id: uuid.UUID
     snapshot: SaleSnapshot
     checks: list[InvariantCheck]
+    redis: RedisState | None = None
 
     @property
     def ok(self) -> bool:
         return all(check.status is CheckStatus.PASS for check in self.checks)
 
 
+def check(id_: str, name: str, passed: bool, detail: str) -> InvariantCheck:
+    return InvariantCheck(id_, name, CheckStatus.PASS if passed else CheckStatus.FAIL, detail)
+
+
+def compare_with_redis(s: SaleSnapshot, redis: RedisState | None) -> InvariantCheck:
+    """`redis` is None if it could not be read."""
+    name = "Redis and Postgres agree"
+    if redis is None:
+        return check("R1", name, False, "Redis did not answer, or does not have this sale")
+    in_redis = (redis.available, redis.held, redis.sold)
+    in_postgres = (s.available, s.held, s.sold)
+    return check(
+        "R1",
+        name,
+        in_redis == in_postgres and redis.waiting_events == 0,
+        "available, held, sold: Redis {}, {}, {}; Postgres {}, {}, {}; {} events waiting".format(
+            *in_redis, *in_postgres, redis.waiting_events
+        ),
+    )
+
+
 def evaluate(s: SaleSnapshot) -> list[InvariantCheck]:
-    def check(id_: str, name: str, passed: bool, detail: str) -> InvariantCheck:
-        return InvariantCheck(id_, name, CheckStatus.PASS if passed else CheckStatus.FAIL, detail)
 
     row_sum = s.available + s.held + s.sold
     return [
@@ -160,8 +188,11 @@ def evaluate(s: SaleSnapshot) -> list[InvariantCheck]:
     ]
 
 
-async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantReport | None:
-    """None if the sale (or its inventory row) does not exist."""
+async def check_sale(
+    session: AsyncSession, sale_id: uuid.UUID, strategy: InventoryStrategy | None = None
+) -> InvariantReport | None:
+    """None if the sale (or its inventory row) does not exist. With a strategy that keeps its stock
+    in Redis, Redis is compared too."""
     per_customer = (
         select(func.sum(Reservation.quantity).label("units"))
         .where(Reservation.sale_id == sale_id, counts_towards_limit())
@@ -269,6 +300,17 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
         .correlate(Sale)
         .scalar_subquery()
     )
+    interrupted = (
+        select(func.count())
+        .select_from(InventoryLedger)
+        .join(Reservation, Reservation.id == InventoryLedger.reservation_id)
+        .where(
+            InventoryLedger.sale_id == sale_id,
+            InventoryLedger.event_type == LedgerEvent.SOLD,
+            Reservation.status != ReservationStatus.CONFIRMED,
+        )
+        .scalar_subquery()
+    )
     # One statement = one snapshot, so counters and reservations are read at the same instant even
     # while buyers are active (READ COMMITTED takes a new snapshot for every statement).
     statement = (
@@ -293,6 +335,7 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
             stored.c.stored_successes_matched,
             checkouts.c.stored_checkouts,
             checkouts.c.stored_checkouts_matched,
+            interrupted.label("interrupted_payments"),
         )
         .join(Inventory, Inventory.sale_id == Sale.id)
         .join(totals, true())
@@ -302,9 +345,17 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
         .join(paid, true())
         .where(Sale.id == sale_id)
     )
+    redis = None
     async with session.begin():
         row = (await session.execute(statement)).one_or_none()
-    if row is None:
-        return None
-    snapshot = SaleSnapshot(**row._mapping)
-    return InvariantReport(sale_id=sale_id, snapshot=snapshot, checks=evaluate(snapshot))
+        if row is None:
+            return None
+        snapshot = SaleSnapshot(**row._mapping)
+        checks = evaluate(snapshot)
+        if strategy is not None and strategy.in_redis:
+            try:
+                redis = await strategy.redis_state(session, sale_id)
+            except StockUnavailable:
+                redis = None
+            checks.append(compare_with_redis(snapshot, redis))
+    return InvariantReport(sale_id=sale_id, snapshot=snapshot, checks=checks, redis=redis)

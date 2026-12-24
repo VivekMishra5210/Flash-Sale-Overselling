@@ -47,13 +47,15 @@ def create_app(
         health_engine = create_health_engine(settings.database_url)
         redis = create_redis(settings.redis_url)
         provider = payments or create_provider(settings)
+        strategy = create_strategy(settings, redis)
+        await strategy.start()
         app.state.resources = Resources(
             settings=settings,
             engine=engine,
             health_engine=health_engine,
             sessionmaker=create_sessionmaker(engine),
             redis=redis,
-            strategy=create_strategy(settings),
+            strategy=strategy,
             payments=provider,
         )
         logger.info(

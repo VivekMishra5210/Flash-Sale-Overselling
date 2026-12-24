@@ -1,6 +1,7 @@
 # Phase 5 — Orders + payments (plan)
 
-Status: **built, tested and committed 2026-12-23 (see Commits); not pushed; the manual Razorpay run is open.** The result is at the end.
+Status: **complete: merged into `main` (PR #6), CI green (confirmed 2026-12-24). Still open: the manual Razorpay run**
+(owner; steps under "Manual Razorpay test"). The result is at the end.
 Source: `docs/plan.md` §6, §8.2, §8.4, §8.5, §11 Phase 5; decisions D4, D8,
 D9, D16. Rules: `CLAUDE.md`. Razorpay facts were read in its official docs on 2026-12-23 and are linked where used.
 
@@ -313,7 +314,7 @@ The menu names and test values come from Razorpay's docs as read on 2026-12-23; 
 5. Why losing to contention must not lead to a refund.
 
 ## Open
-- The manual run above.
+- **The manual Razorpay run above, not done yet.** Until then the Razorpay provider has never met the real service.
 - Phase 6: `redis_lua` checkout must first copy the hold into Postgres; `commit_sale` and `expire_hold` need a Redis version.
 - Worth considering in Phase 7: asking the provider about a payment whose webhook never came, and deleting old `processed_webhooks`.
 - The webhook route has no size or rate limit yet (rate limits are Phase 8).

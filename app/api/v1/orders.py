@@ -2,7 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Response
 
-from app.api.deps import CustomerIdDep, IdempotencyKeyDep, PaymentsDep, SessionDep
+from app.api.deps import CustomerIdDep, IdempotencyKeyDep, PaymentsDep, SessionDep, StrategyDep
 from app.schemas.orders import CheckoutResponse, OrderResponse
 from app.services import checkout, orders
 from app.services.idempotency import REPLAYED_HEADER
@@ -16,11 +16,13 @@ async def start_checkout(
     customer_id: CustomerIdDep,
     idempotency_key: IdempotencyKeyDep,
     session: SessionDep,
+    strategy: StrategyDep,
     payments: PaymentsDep,
     response: Response,
 ) -> CheckoutResponse:
     started = await checkout.start_checkout(
         session,
+        strategy,
         payments,
         reservation_id=reservation_id,
         customer_id=customer_id,

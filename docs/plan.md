@@ -231,7 +231,7 @@ enters `strategy.guard(sale_id)` around the transaction. Methods are added to th
 | `pessimistic` | `SELECT ... FOR UPDATE` on the inventory row | Correct; latency grows under contention |
 | `atomic` | Single `UPDATE inventory SET available = available - :q, held = held + :q WHERE sale_id = :id AND available >= :q RETURNING ...` | Correct; strong baseline |
 | `optimistic` | Read with `version`, `UPDATE ... WHERE version = :v`, bounded retries with jitter | Correct; throughput degrades under high contention (retry storms) |
-| `redis_lua` | Lua script atomically: check sold-out flag → check per-customer count → decrement available → increment held → write reservation hash `res:{id}` + add to holds sorted set `sale:{id}:holds` (score = expires_at) → set sold-out flag if available hits 0 → `XADD` reservation event to a Redis Stream. Postgres updated asynchronously by `stream_persister` | Correct; highest throughput; requires reconciliation |
+| `redis_lua` | Lua script atomically: check sold-out flag → check per-customer count → decrement available → increment held → write the reservation hash + add to the holds sorted set (score = expires_at) → set sold-out flag if available hits 0 → `XADD` reservation event to a Redis Stream. Postgres updated asynchronously by `stream_persister` | Correct; highest throughput; requires reconciliation |
 
 Per-customer limit (I6) must be enforced **inside the same atomic step** as the decrement for every
 correct strategy (same DB transaction, or inside the Lua script).
@@ -244,7 +244,7 @@ lag the Redis truth during a live sale (record in ADR-0002).
 
 **Hold ownership for `redis_lua`:** during a live sale, Redis owns hold state (reservation hash +
 holds sorted set). `expire_due()` reads due holds from the sorted set and releases each one with
-`release.lua` (atomic, idempotent). Checkout persists the reservation from Redis to Postgres on demand
+`end_hold.lua` (atomic, idempotent; also sells and expires). Checkout persists the reservation from Redis to Postgres on demand
 (idempotent upsert by `reservation_id`). See ADR-0002.
 
 Strategy is selected via `INVENTORY_STRATEGY` env var through `app/strategies/factory.py`.
@@ -277,10 +277,13 @@ Strategy is selected via `INVENTORY_STRATEGY` env var through `app/strategies/fa
    provider event id → check provider order id, amount and currency against our order (a mismatch is never confirmed, but
    recorded and marked for refund) → in ONE transaction: payment captured, order PAID, reservation CONFIRMED,
    `commit_sale` (held → sold), ledger row, outbox event `order.confirmed`.
+   For `redis_lua`, `commit_sale` first marks the hold SOLD in Redis, which decides between payment and expiry. The transaction then
+   writes everything above except the counters and the ledger row: those follow through the stream. If the transaction does not commit,
+   the provider's next delivery finds "already sold" and finishes the order; until then nothing closes the order as unpaid.
 6. **Payment failed** → only the attempt is recorded. The order stays PENDING_PAYMENT and the hold stays, so the buyer can
    retry until the hold expires. Then the units return as for any expired hold and the order becomes FAILED. (Razorpay
    asks for this: a failed payment can still be captured later. See ADR-0004.)
-7. **Release / cancel**: `DELETE /v1/reservations/{id}`.
+7. **Release / cancel**: `DELETE /v1/reservations/{id}`. For `redis_lua`, Redis releases the hold and Postgres follows through the stream.
 
 ### 8.3 Hold expiry (`expiry_worker`)
 A hold is expired once `expires_at <= now()` (database clock), wherever it is read; the worker only returns its stock.
@@ -288,7 +291,7 @@ Periodically calls `strategy.expire_due(sale_id, limit)` for each sale with due 
 (ledger event EXPIRED), and multiple worker instances never process the same hold:
 - DB strategies: claim in batches with `SELECT ... FOR NO KEY UPDATE SKIP LOCKED`
   (`status = HELD AND expires_at < now()`).
-- `redis_lua`: read due entries from `sale:{id}:holds` (score ≤ now) and release each with `release.lua`,
+- `redis_lua`: read due entries from the holds sorted set (score ≤ now) and end each with `end_hold.lua`,
   which is atomic and a no-op if the hold is already gone.
 
 ### 8.4 Late payment edge case
@@ -339,7 +342,7 @@ Performing the refund is out of scope. Document this in an ADR.
 - `admitter` worker admits `admit_rate_per_sec` buyers/sec, issues a short-lived JWT admission
   token (`sale_id`, `customer_id`, `exp` ≈ 3–5 min).
 - Reserve endpoint verifies the token and that `customer_id` matches.
-- **Sold-out fast path**: Redis flag `sale:{id}:sold_out` checked first; reject without touching Postgres.
+- **Sold-out fast path**: the `sold_out` field of the sale's hash in Redis is checked first; reject without touching Postgres.
 
 ### 8.7 Rate limiting
 Per-tenant token bucket implemented as a Redis Lua script; `429 RATE_LIMITED` with `Retry-After`.
@@ -436,7 +439,7 @@ flashguard/
 │   │   ├── optimistic.py
 │   │   ├── redis_lua.py
 │   │   └── factory.py
-│   ├── lua/                    # reserve.lua, release.lua (also used by expire_due), rate_limit.lua
+│   ├── lua/                    # create.lua, reserve.lua, end_hold.lua (sell, release, expire), trim.lua, rate_limit.lua
 │   ├── services/
 │   │   ├── sales.py
 │   │   ├── reservations.py     # hold state machine
@@ -552,7 +555,7 @@ Scope tiers: **Core = Phases 0–6** · **Stand-out = Phases 7–9** · **Stretc
   and provider order and creates no duplicates, and one manual end-to-end run works against Razorpay test mode.
 
 ### Phase 6 — Redis + Lua strategy
-- `reserve.lua` / `release.lua`, sold-out flag, per-customer counter in Redis, reservation hash + holds
+- `reserve.lua` / `end_hold.lua`, sold-out flag, per-customer counter in Redis, reservation hash + holds
   sorted set, `XADD` inside the script.
 - `expire_due()` for `redis_lua`; checkout upserts the reservation from Redis on demand.
 - `stream_persister` worker using consumer groups (`XREADGROUP` / `XACK`), idempotent writes

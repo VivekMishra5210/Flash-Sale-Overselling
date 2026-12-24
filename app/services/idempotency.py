@@ -6,7 +6,7 @@ Two modes:
 - `acquire_lease` ... `complete_lease`: for work that includes something a transaction cannot undo,
   such as calling a payment provider. The key is committed first, as IN_PROGRESS with a lease. If
   the owner dies, the lease runs out and a repeated request takes over, so everything done under a
-  lease must be safe to do again. Used by checkout.
+  lease must be safe to do again. Used by checkout, and by reserve when Redis owns the stock.
 """
 
 import hashlib
@@ -63,6 +63,8 @@ class Lease:
     # Also proves ownership: a takeover always sets a later time, so a former owner's value no
     # longer matches.
     locked_until: datetime
+    # The reservation this request makes: the same one for everybody who ever owns the key.
+    reservation_id: uuid.UUID | None = None
 
 
 def hash_request(method: str, path: str, body: dict[str, Any]) -> str:
@@ -112,13 +114,24 @@ async def run_in_transaction(
     return await _run_and_store(session, request, success_code, operation)
 
 
-async def acquire_lease(session: AsyncSession, request: IdempotentRequest) -> Lease | Outcome:
+async def acquire_lease(
+    session: AsyncSession,
+    request: IdempotentRequest,
+    *,
+    reservation_id: uuid.UUID | None = None,
+    known_rejection: Rejection | None = None,
+) -> Lease | Outcome:
     """In its own short transaction: the right to do the work, or the stored answer.
 
     Takes over a lease that has run out. Raises REQUEST_IN_PROGRESS while another request's lease
-    is live."""
+    is live.
+
+    `reservation_id` is saved with a new key. A takeover gets the one saved first, because the
+    former owner may have used it already. `known_rejection`: as in `run_in_transaction`, for a new
+    key only; an unfinished one may hide a success, so its work is done again."""
+    known = _rejected(known_rejection) if known_rejection else None
     async with session.begin():
-        locked_until = await session.scalar(
+        new = (
             insert(IdempotencyKey)
             .values(
                 tenant_id=request.tenant_id,
@@ -126,16 +139,22 @@ async def acquire_lease(session: AsyncSession, request: IdempotentRequest) -> Le
                 key=request.key,
                 sale_id=request.sale_id,
                 request_hash=request.request_hash,
-                status=IdempotencyStatus.IN_PROGRESS,
-                locked_until=func.now() + LEASE,
+                status=IdempotencyStatus.COMPLETED if known else IdempotencyStatus.IN_PROGRESS,
+                locked_until=None if known else func.now() + LEASE,
+                response_code=known.code if known else None,
+                response_body=known.body if known else None,
+                reservation_id=None if known else reservation_id,
             )
             .on_conflict_do_nothing()
-            .returning(IdempotencyKey.locked_until)
+            .returning(IdempotencyKey.locked_until, IdempotencyKey.reservation_id)
         )
-        if locked_until is None:
+        row = (await session.execute(new)).one_or_none()
+        if row is not None and known is not None:
+            return known
+        if row is None:
             # Of several requests that wait for this row, Postgres lets one match: the others check
             # the condition again, against the renewed lease.
-            locked_until = await session.scalar(
+            takeover = (
                 update(IdempotencyKey)
                 .where(
                     *_is(request),
@@ -144,11 +163,24 @@ async def acquire_lease(session: AsyncSession, request: IdempotentRequest) -> Le
                     IdempotencyKey.locked_until <= func.now(),
                 )
                 .values(locked_until=func.now() + LEASE)
-                .returning(IdempotencyKey.locked_until)
+                .returning(IdempotencyKey.locked_until, IdempotencyKey.reservation_id)
             )
-        if locked_until is None:
+            row = (await session.execute(takeover)).one_or_none()
+        if row is None:
             return await _stored_outcome(session, request)
-    return Lease(request, locked_until)
+    assert row.locked_until is not None
+    return Lease(request, row.locked_until, row.reservation_id)
+
+
+async def find_outcome(session: AsyncSession, request: IdempotentRequest) -> Outcome | None:
+    """The stored answer, if there is one, without claiming the key."""
+    completed = select(IdempotencyKey.key).where(
+        *_is(request), IdempotencyKey.status == IdempotencyStatus.COMPLETED
+    )
+    async with session.begin():
+        if await session.scalar(completed) is None:
+            return None
+        return await _stored_outcome(session, request)
 
 
 async def complete_lease(
@@ -175,6 +207,16 @@ async def abandon_lease(session: AsyncSession, lease: Lease) -> None:
     at once instead of when the lease runs out. Does nothing if another request has taken over."""
     async with session.begin():
         await session.execute(delete(IdempotencyKey).where(*_owned(lease)))
+
+
+async def expire_lease(session: AsyncSession, lease: Lease) -> None:
+    """Like `abandon_lease`, but keeps the key with its reservation id. For work that may have
+    happened although it failed, such as a call to Redis that timed out: the next attempt must
+    continue that reservation, not make a second one."""
+    async with session.begin():
+        await session.execute(
+            update(IdempotencyKey).where(*_owned(lease)).values(locked_until=func.now())
+        )
 
 
 async def delete_old_keys(session: AsyncSession, older_than: timedelta, limit: int) -> int:

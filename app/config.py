@@ -10,7 +10,7 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
-StrategyName = Literal["naive", "local_lock", "pessimistic", "atomic", "optimistic"]
+StrategyName = Literal["naive", "local_lock", "pessimistic", "atomic", "optimistic", "redis_lua"]
 Environment = Literal["dev", "test", "ci", "prod"]
 ProviderName = Literal["mock", "razorpay"]
 
@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     # Workers: pause between ticks, and holds expired per transaction.
     expiry_interval_ms: int = Field(default=1000, ge=10, le=60_000)
     expiry_batch_size: int = Field(default=100, ge=1, le=1000)
+    # The stream persister: how far Postgres may lag behind Redis, and events per transaction.
+    persister_interval_ms: int = Field(default=100, ge=10, le=60_000)
+    persister_batch_size: int = Field(default=500, ge=1, le=2000)
     scheduler_interval_ms: int = Field(default=1000, ge=10, le=60_000)
     # The expiry worker also deletes idempotency keys older than this. Until then a repeated
     # request gets its original answer.

@@ -41,3 +41,7 @@ class Sale(Base):
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(20), server_default=SaleStatus.SCHEDULED.value)
+    # Set while Redis owns this sale's stock (`redis_lua`): the Postgres strategies then leave the
+    # sale alone. Part of every Redis key name and stream event. A reset gives a new one, so nothing
+    # from before it can touch the new stock (ADR-0002).
+    stock_epoch: Mapped[uuid.UUID | None]
