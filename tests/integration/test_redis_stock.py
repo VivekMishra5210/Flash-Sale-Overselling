@@ -198,7 +198,7 @@ async def test_payment_and_expiry_around_the_deadline_have_one_winner(stock: Red
     left = (first.expires_at - datetime.now(UTC)).total_seconds()
     wins = await asyncio.gather(
         *(
-            keep_trying(hold, status, max(0.0, left + (i - 20) * 0.002 if paying else left - 0.05))
+            keep_trying(hold, status, max(0.0, left + (i - 20) * 0.01 if paying else left - 0.05))
             for i, hold in enumerate(holds)
             for paying, status in ((True, HoldStatus.SOLD), (False, HoldStatus.EXPIRED))
         )

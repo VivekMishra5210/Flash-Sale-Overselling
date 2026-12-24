@@ -47,6 +47,17 @@ class SnapshotOut(BaseModel):
     oversold_units: int
 
 
+class RedisOut(BaseModel):
+    """`redis_lua`: the counters that decide. `waiting_events` are not in Postgres yet."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    available: int
+    held: int
+    sold: int
+    waiting_events: int
+
+
 class CheckOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -61,4 +72,5 @@ class InvariantsResponse(BaseModel):
     ok: bool
     snapshot: SnapshotOut
     checks: list[CheckOut]
+    redis: RedisOut | None = None
     runtime: RuntimeConfig

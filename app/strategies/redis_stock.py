@@ -152,6 +152,13 @@ class RedisStock:
         )
         return bool(created)
 
+    async def delete(self, epoch: uuid.UUID) -> None:
+        """The counters and the list of holds. What is left times out."""
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.delete(_sale_key(epoch), _holds_key(epoch), f"fg:{epoch}:customers")
+            pipe.hdel(_EPOCHS, str(epoch))
+            await pipe.execute()
+
     async def exists(self, epoch: uuid.UUID) -> bool:
         return bool(await self._redis.exists(_sale_key(epoch)))
 

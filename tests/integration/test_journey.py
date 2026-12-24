@@ -24,10 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app import main
 from app.config import Settings
 from app.db.models import Order, OutboxEvent, Payment, Reservation, Sale
-from app.services.invariants import CheckStatus, InvariantReport
+from app.db.redis import create_redis
+from app.services.invariants import CheckStatus, InvariantReport, check_sale
+from app.strategies.base import InventoryStrategy
+from app.strategies.factory import create_strategy
 from app.strategies.local_lock import LocalLockStrategy
 from mock_payment.main import MockSettings
-from tests.concurrency.helpers import report_for
 from tests.conftest import SaleFactory
 from tests.integration.test_workers import worker_process
 from tests.payments import all_webhooks_delivered, shop_and_provider
@@ -122,10 +124,13 @@ async def run_journey(
 ) -> Journey:
     """70 buyers against the API, with the expiry worker as a separate process, as in production.
     Checks what must hold whatever the strategy does to the stock: where the money went."""
+    redis = create_redis(settings.redis_url)
+    strategy = create_strategy(settings, redis)
     async with sessions() as session, session.begin():
         await session.execute(
             update(Sale).where(Sale.id == sale_id).values(hold_ttl_seconds=HOLD_S)
         )
+        await strategy.warm(session, sale_id)
     tally = Tally()
     async with (
         shop_and_provider(settings, UNHAPPY) as (shop, provider),
@@ -136,12 +141,19 @@ async def run_journey(
             INVENTORY_STRATEGY=settings.inventory_strategy,
             EXPIRY_INTERVAL_MS="50",
         ) as worker,
+        worker_process(
+            settings,
+            "workers.stream_persister",
+            worker_log.with_name("persister.log"),
+            INVENTORY_STRATEGY=settings.inventory_strategy,
+        ) as persister,
     ):
         await asyncio.gather(*(buyer(shop, provider, sale_id, n, tally) for n in range(70)))
         await all_webhooks_delivered(provider)
-        await wait_until_settled(sessions, sale_id)
-        worker.send_signal(signal.SIGTERM)
-        assert await asyncio.wait_for(worker.wait(), timeout=10) == 0
+        await wait_until_settled(sessions, strategy, sale_id)
+        for process in (worker, persister):
+            process.send_signal(signal.SIGTERM)
+            assert await asyncio.wait_for(process.wait(), timeout=10) == 0
         stats = (await provider.get("/stats")).json()
 
     async with sessions() as session:
@@ -167,7 +179,10 @@ async def run_journey(
                 .where(Order.sale_id == sale_id)
             )
         )
-    report = await report_for(sessions, sale_id)
+    async with sessions() as session:
+        report = await check_sale(session, sale_id, strategy)
+    await redis.aclose()
+    assert report is not None
     s = report.snapshot
     logger.info(  # shown by `uv run pytest -s`
         "JOURNEY",
@@ -187,10 +202,12 @@ async def run_journey(
 
     assert tally.server_errors == []
     assert stats["undelivered_webhooks"] == 0
+    persisted = read_log(worker_log.with_name("persister.log"))
+    assert strategy.in_redis == any(entry["event"] == "events_persisted" for entry in persisted)
     # The worker logs a failed tick, for example a deadlock, and carries on.
     log = read_log(worker_log)
     assert any(entry["event"] == "holds_expired" for entry in log)
-    assert [entry for entry in log if entry["level"] in ("warning", "error")] == []
+    assert [entry for entry in log + persisted if entry["level"] in ("warning", "error")] == []
     # Compared with the provider's books, payment by payment.
     settled = {("CAPTURED", "PAID"), ("REFUND_REQUIRED", "REFUND_REQUIRED")}
     assert {payments[payment] for payment in stats["captured"]} <= settled
@@ -206,14 +223,21 @@ async def run_journey(
     return Journey(report, tally, stats)
 
 
-async def wait_until_settled(sessions: Sessions, sale_id: uuid.UUID) -> None:
-    """Until the worker process has dealt with every unpaid hold and order."""
+async def wait_until_settled(
+    sessions: Sessions, strategy: InventoryStrategy, sale_id: uuid.UUID
+) -> None:
+    """Until the worker processes have dealt with every unpaid hold and order, and every event."""
+
+    async def in_redis(session: AsyncSession) -> bool:
+        found = await strategy.redis_state(session, sale_id)
+        return found is not None and (found.held > 0 or found.waiting_events > 0)
+
     unsettled = select(
         exists().where(Reservation.sale_id == sale_id, Reservation.status == "HELD")
         | exists().where(Order.sale_id == sale_id, Order.status == "PENDING_PAYMENT")
     )
     async with asyncio.timeout(20), sessions() as session:
-        while await session.scalar(unsettled):  # noqa: ASYNC110 (another process does it)
+        while await in_redis(session) or await session.scalar(unsettled):  # noqa: ASYNC110 (another process does it)
             await asyncio.sleep(0.05)
 
 
@@ -225,7 +249,7 @@ def violated(report: InvariantReport) -> set[str]:
     return {check.id for check in report.checks if check.status is CheckStatus.FAIL}
 
 
-@pytest.mark.parametrize("strategy", ["pessimistic", "atomic", "optimistic"])
+@pytest.mark.parametrize("strategy", ["pessimistic", "atomic", "optimistic", "redis_lua"])
 async def test_every_invariant_holds_and_no_payment_is_lost(
     settings: Settings,
     sessionmaker: Sessions,

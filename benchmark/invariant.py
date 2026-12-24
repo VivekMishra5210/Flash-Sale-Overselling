@@ -1,4 +1,5 @@
-"""Check a sale's invariants straight from Postgres (works even when the API is down).
+"""Check a sale's invariants straight from Postgres, and from Redis if the sale's stock is there
+(works even when the API is down).
 
     uv run python -m benchmark.invariant [SALE_ID]
 
@@ -10,18 +11,33 @@ import asyncio
 import sys
 import uuid
 
+from sqlalchemy import select
+
 from app.config import get_settings
+from app.db.models import Sale
+from app.db.redis import create_redis
 from app.db.session import create_engine, create_sessionmaker
 from app.services.invariants import InvariantReport, check_sale
+from app.strategies.factory import create_strategy
 from scripts.seed import DEMO_SALE_ID
 
 
 async def load_report(sale_id: uuid.UUID) -> InvariantReport | None:
-    engine = create_engine(get_settings().database_url, pool_size=1)
+    settings = get_settings()
+    engine = create_engine(settings.database_url, pool_size=1)
+    redis = create_redis(settings.redis_url)
     try:
         async with create_sessionmaker(engine)() as session:
-            return await check_sale(session, sale_id)
+            async with session.begin():
+                epoch = await session.scalar(select(Sale.stock_epoch).where(Sale.id == sale_id))
+            # What the sale says, not INVENTORY_STRATEGY, which this shell may not have.
+            name = "redis_lua" if epoch else "atomic"
+            strategy = create_strategy(
+                settings.model_copy(update={"inventory_strategy": name}), redis
+            )
+            return await check_sale(session, sale_id, strategy)
     finally:
+        await redis.aclose()
         await engine.dispose()
 
 

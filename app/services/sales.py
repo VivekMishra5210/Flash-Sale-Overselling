@@ -30,6 +30,7 @@ from app.db.models import (
 from app.schemas.sales import ReservationCounts, SaleCreate, SaleStats
 from app.services.ledger import add_opening_balance, create_inventory
 from app.services.products import product_not_found
+from app.services.stream import lock_persister
 from app.strategies.base import InventoryStrategy
 
 MIN_LEAD_TIME = timedelta(seconds=10)
@@ -220,16 +221,24 @@ async def _transition(
     return result.rowcount
 
 
-async def reset_sale(session: AsyncSession, sale_id: uuid.UUID) -> None:
+async def reset_sale(
+    session: AsyncSession, strategy: InventoryStrategy, sale_id: uuid.UUID
+) -> None:
     """Dev/bench only: drop the sale's orders, payments, reservations, ledger and idempotency
     keys, restore full stock with a new opening balance, and make it LIVE. The only code that
     deletes ledger rows.
 
+    The running strategy gets the stock, whichever had it before. With `redis_lua` that is a new
+    epoch, so events and holds from before the reset no longer count (ADR-0002).
+
     Run it only when no buyers are active. It does not move `starts_at`/`ends_at`."""
     async with session.begin():
+        # First, as in the persister itself. It must not write while the rows are replaced.
+        await lock_persister(session)
         sale = await session.scalar(select(Sale).where(Sale.id == sale_id))
         if sale is None:
             raise sale_not_found(sale_id)
+        old_epoch = sale.stock_epoch
         # Otherwise a repeated request would replay a reservation that no longer exists.
         await session.execute(delete(IdempotencyKey).where(IdempotencyKey.sale_id == sale_id))
         order_ids = select(Order.id).where(Order.sale_id == sale_id)
@@ -252,4 +261,9 @@ async def reset_sale(session: AsyncSession, sale_id: uuid.UUID) -> None:
         await add_opening_balance(
             session, sale_id=sale_id, tenant_id=sale.tenant_id, units=sale.total_units
         )
-        await session.execute(update(Sale).where(Sale.id == sale_id).values(status=SaleStatus.LIVE))
+        sale.status = SaleStatus.LIVE
+        sale.stock_epoch = None
+        await session.flush()
+        await strategy.warm(session, sale_id)
+    if old_epoch is not None:
+        await strategy.forget(old_epoch)

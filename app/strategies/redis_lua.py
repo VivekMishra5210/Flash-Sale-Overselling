@@ -143,6 +143,10 @@ class RedisLuaStrategy(InventoryStrategy):
             # If this does not commit, nothing refers to the new keys, and they time out.
             await session.execute(update(Sale).where(Sale.id == sale_id).values(stock_epoch=epoch))
 
+    async def forget(self, stock_epoch: uuid.UUID) -> None:
+        async with self._in_redis() as stock:
+            await stock.delete(stock_epoch)
+
     async def _compare_clocks(self, session: AsyncSession) -> None:
         seconds, _ = await self._redis.time()
         database: datetime = (await session.execute(select(func.clock_timestamp()))).scalar_one()

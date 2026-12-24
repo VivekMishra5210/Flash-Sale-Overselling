@@ -123,6 +123,10 @@ class InventoryStrategy(Protocol):
         that may have sold something."""
         return None
 
+    async def forget(self, stock_epoch: uuid.UUID) -> None:
+        """After an admin reset: remove the stock that no sale refers to any more."""
+        return None
+
     async def is_sold_out(self, stock_epoch: uuid.UUID) -> bool:
         """`in_redis` only; the others go by `sales.status`."""
         return False

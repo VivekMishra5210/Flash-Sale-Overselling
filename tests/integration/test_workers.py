@@ -172,6 +172,8 @@ async def worker_process(
             env={
                 **os.environ,
                 "DATABASE_URL": settings.database_url,
+                "REDIS_URL": settings.redis_url,
+                "ENVIRONMENT": settings.environment,
                 "INVENTORY_STRATEGY": "atomic",
                 **env,
             },

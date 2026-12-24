@@ -37,6 +37,7 @@ EXPECTED_TO_OVERSELL = frozenset({"naive"})
 # client the bottleneck. Several smaller clients avoid that.
 CONNECTIONS_PER_CLIENT = 100
 TIMEOUT_S = 120.0
+DRAIN_TIMEOUT_S = 60.0
 
 
 def raise_open_file_limit(needed: int) -> None:
@@ -195,6 +196,20 @@ async def read_invariants(admin: httpx.AsyncClient, sale_id: uuid.UUID) -> Invar
     return InvariantsResponse.model_validate(response.json())
 
 
+async def wait_until_drained(
+    admin: httpx.AsyncClient, sale_id: uuid.UUID
+) -> tuple[InvariantsResponse, float]:
+    """With `redis_lua`, Postgres follows a little later. Wait for it, then check; return how long
+    that took. Gives up after a while: the check then fails and shows what is missing."""
+    began = time.perf_counter()
+    while True:
+        report = await read_invariants(admin, sale_id)
+        waited_s = time.perf_counter() - began
+        if report.redis is None or report.redis.waiting_events == 0 or waited_s > DRAIN_TIMEOUT_S:
+            return report, waited_s
+        await asyncio.sleep(0.05)
+
+
 async def run(args: argparse.Namespace) -> int:
     token = get_settings().admin_token
     admin_token = token.get_secret_value() if token else COMPOSE_ADMIN_TOKEN
@@ -219,8 +234,10 @@ async def run(args: argparse.Namespace) -> int:
             )
             return 2
         answers, elapsed_s = await fire(args.url, args.sale_id, args.requests, args.duplicates)
-        after = await read_invariants(admin, args.sale_id)
+        after, waited_s = await wait_until_drained(admin, args.sale_id)
     sys.stdout.write(format_report(answers, elapsed_s, before, after) + "\n\n")
+    if after.redis is not None:
+        sys.stdout.write(f"Postgres had everything {waited_s:.2f} s after the last response\n\n")
 
     if mixed := mixed_answers(answers):
         sys.stdout.write(f"VERDICT: IDEMPOTENCY VIOLATED for {mixed} requests\n")

@@ -3,6 +3,9 @@
 Safe to re-run: existing rows and stock are kept (use the admin reset or `make burst` to restore
 stock); only the sale's time window is refreshed. IDs are fixed so other tools can find them.
 
+With INVENTORY_STRATEGY=redis_lua, reset the sale once: that puts its stock into Redis. Until then
+the API answers 503 STOCK_UNAVAILABLE.
+
     uv run python -m scripts.seed [--rotate-key]
 
 The API key is stored only as a hash and printed once. If it is lost, --rotate-key replaces it.
