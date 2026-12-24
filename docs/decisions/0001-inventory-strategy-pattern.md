@@ -73,3 +73,7 @@ releases the lock ([PostgreSQL docs](https://www.postgresql.org/docs/16/explicit
 - Cost: a buyer who is pausing keeps a database connection, so many losers can fill the pool.
 
 Regression tests: `tests/concurrency/test_correct_strategies.py`, `test_optimistic.py`, `test_local_lock.py`.
+
+## Amendment (Phase 6): `redis_lua` is not undone by a rollback
+"The service owns the transaction" covers only Postgres. What `redis_lua` changes in Redis stays, even if the caller rolls back. In its place, every
+method can be repeated with the same reservation id and then finds its own earlier work. `in_redis` tells the services which kind they have. See ADR-0002.

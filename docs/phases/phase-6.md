@@ -1,8 +1,9 @@
 # Phase 6 — Redis + Lua strategy (plan)
 
-Status: **approved 2026-12-24 with the recommendations on decisions 1–3; being built.**
+Status: **built 2026-12-24 on `phase-6-redis-lua`; not pushed, waiting for the owner's review.** The result is at the end; where it differs from
+this plan, the result counts.
 Source: `docs/plan.md` §7, §8.2–8.5, §8.9, §11 Phase 6; decisions D2, D3, D7, D15, D16, D23. Rules: `CLAUDE.md`. Redis facts were read in
-its official docs on 2026-12-24 and are linked where used. **None was tried on a real Redis yet** (Docker was not running); step 61 does that first.
+its official docs on 2026-12-24 and are linked where used. Step 61 then tried them on a real Redis 7; all matched.
 
 Goal: `redis_lua` sells the stock from Redis, Postgres catches up through a stream, and a crash between the two never sells a unit twice.
 
@@ -211,3 +212,179 @@ same order, both are refunded and the unit stays `SOLD`. No oversell and no lost
 3. Why one persister, and what a second one in parallel would do to `available`.
 4. Why I4 and I5 hold at once in Postgres while I2 has to wait.
 5. What `appendfsync everysec` can cost here, in units and not in seconds.
+
+---
+
+# Result (2026-12-24)
+
+## What was built
+- **Redis settings** in Compose: AOF with `always`, `noeviction`, a memory limit, a volume. The API and workers refuse to use an unsafe Redis.
+- **Four Lua scripts** (`create`, `reserve`, `end_hold`, `trim`) and the `redis_lua` strategy on top of them.
+- **`stream_persister`**, a new worker and container: brings reservations, ledger, counters and sale status to Postgres, in order and once.
+- **Reserve under a lease** with a saved reservation id; **checkout, payment, late payment, release and the closing of unpaid orders** go by what Redis says.
+- **Reports:** check R1 (Redis = Postgres), the number of waiting events, open interrupted payments and resumed payments. `make burst STRATEGY=redis_lua` works.
+- One migration, ADR-0002, notes in ADR-0001, 0003 and 0004.
+
+## Your six rules
+| Rule | How it is kept | Shown by |
+|---|---|---|
+| 1 Fail closed | Missing keys → `503 STOCK_UNAVAILABLE`, retryable. `warm` refuses a sale with a reservation, a second ledger row, or a key that may have reserved | `test_redis_lua.py`, `test_redis_reserve.py` |
+| 2 Interrupted payment | "Already sold" finishes the order; `2xx` only after the commit; the order stays open meanwhile, also after the hold's deadline and the sale's end; logged and counted | `test_redis_payments.py` |
+| 3 Retries | Finished reservations stay until `ends_at` + key retention + 24 h | `test_redis_lua.py`, `test_redis_reserve.py` |
+| 4 One persister | Advisory lock in the transaction that writes. The test pauses one, cuts its connection, lets another take over, and wakes it: it cannot commit | `test_stream.py` |
+| 5 Stream memory | Trimmed up to the oldest unacknowledged entry, computed inside Redis | `test_redis_stock.py`, `test_stream.py` |
+| 6 No Postgres path ends a Redis hold | `sales.stock_epoch` in every such query; a payment under the wrong strategy answers `503` | `test_redis_lua.py`, `test_redis_payments.py` |
+
+## Decisions I made on my own
+| Decision | Reason |
+|---|---|
+| One script `end_hold.lua` instead of `release`, `expire` and `commit` | They differ in one condition. Three copies could drift apart, and "one winner" depends on them agreeing |
+| Redis does not store the order id with a sold hold (D49) | A reservation has only one order, enforced by Postgres. "Already sold" therefore already means "to this order" |
+| Unpaid orders are closed by how the hold ended, for all strategies (D47) | The deadline proves nothing when Redis may have sold the hold. One rule for all is easier to check. Effect: they are closed one worker tick later |
+| A worker with another strategy leaves orders of `redis_lua` sales alone (67a) | It cannot ask Redis. Found while reviewing my own step 67 |
+| A sale that is not open stores no key (D48) | A key tells `warm` that units may be gone. Early buyers would otherwise have blocked the sale from starting |
+| The buyer's own overdue holds are expired by separate calls, not inside `reserve.lua` | Keeps the script free of loops; each call is safe to repeat |
+| `stream_persister` runs with every strategy | A change of strategy leaves no events behind |
+| Redis calls: 2 s time limit, one retry | Safe, because every script can be repeated |
+| Started Docker Desktop, rebuilt the images, migrated the dev database, gave Redis its volume | Needed for tests and measurements. The comparison used a database of its own, removed afterwards |
+
+## `atomic` against `redis_lua`
+2,000 different buyers at once, one API container, `DB_POOL_SIZE` 20, on one laptop (Ryzen 7 7840HS, WSL2) that also ran the client. Three rounds in rotating order, after a
+warm-up each time. Every run ended with all invariants holding. Seconds until the last answer:
+
+| | `atomic` | `redis_lua`, `always` | `redis_lua`, `everysec` |
+|---|---|---|---|
+| **100 units**: 100 buy, 1,900 are refused | 7.54 · 7.76 · 7.68 | 9.68 · 10.38 · 9.45 | 9.68 · 9.54 · 9.29 |
+| median | **7.68 s** (260/s) | 9.68 s (207/s) | 9.54 s (210/s) |
+| **2,000 units**: everyone buys | 16.26 · 16.87 · 16.45 | 12.91 · 12.86 · 13.51 | 13.11 · 12.70 · 12.85 |
+| median | 16.45 s (122/s) | 12.91 s (155/s) | **12.85 s** (156/s) |
+
+**`redis_lua` is slower in the typical flash sale**, where most buyers are refused (26% longer with `always`), and faster when most succeed (22% shorter).
+
+### Where the time goes
+CPU seconds used during the burst (medians):
+
+| | API | Postgres | Redis | Persister | Elapsed |
+|---|---|---|---|---|---|
+| 100 units, `atomic` | 6.69 | 1.62 | 0.15 | 0.19 | 7.68 |
+| 100 units, `redis_lua` `always` | 9.09 | 1.99 | 0.30 | 0.35 | 9.68 |
+| 2,000 units, `atomic` | 13.48 | 5.06 | 0.25 | 0.34 | 16.45 |
+| 2,000 units, `redis_lua` `always` | 12.59 | 3.22 | 0.74 | 1.22 | 12.91 |
+
+- **The limit is our own Python process**, which can use one core. With `redis_lua` it is busy for 94–98% of the time; Redis itself works for less than a second.
+- **A refused buyer costs `redis_lua` more work:** read the sale, ask Redis, store the answer in a second transaction. `atomic` does it all in one.
+- **A successful buyer costs `atomic` more waiting:** all of them queue for one inventory row, and the API is idle for part of the time. `redis_lua` has no such queue.
+
+One buyer alone, median of 300 reserves, then of 3 rounds:
+
+| | `atomic` | `always` | `everysec` |
+|---|---|---|---|
+| Whole reserve | 6.86 ms | 10.10 ms | 7.52 ms |
+| of it: reserve script in Redis | – | 2.39 ms | 0.46 ms |
+| of it: lease transaction | – | 2.30 ms | 2.23 ms |
+
+So `always` costs about 2 ms when Redis has nothing else to do. In the bursts the difference is within the spread of the runs: Redis syncs
+[once for all commands that arrive together](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/), before it replies.
+
+**What I conclude, and what I do not.** Keep `always`: here it costs next to nothing. `redis_lua` could gain most from fewer Postgres transactions per reserve (your
+decision D44) and from the sold-out check before Postgres (Phase 8). With several API containers the Python limit moves, and the picture may change. That is not measured; Phase 9 does it.
+
+## Killed on purpose
+**On the real containers**, `docker kill` during one sale: 2,300 buyers, 2,000 units, about 125 new buyers per second. The persister was set to a slow
+pace (one round per second, 100 events), so that events were waiting. A buyer without an answer repeats the request with the same key.
+
+| After | Killed | State at that moment |
+|---|---|---|
+| 4.1 s | `stream_persister` | 313 buyers had an answer, 259 reservations were in Postgres |
+| 12.0 s | `api` | 725 buyers had an answer, but Redis had already given away 743 units |
+| 30.9 s | `redis` | 968 answers; restarted from its AOF |
+| 42.3 s | – | Every buyer has an answer |
+
+178 requests got no answer, 48 were told to wait for the lease, 28 got `503`. Result: **2,000 units, 2,000 different reservations in the answers, 2,000 rows in Postgres, I1–I7 and R1
+hold.** One run. Killing Redis was not required in this phase; it shows that AOF works after a killed process, not after a power cut.
+
+`tests/integration/test_crashes.py` repeats this with real processes on every test run (API and persister, twice each). It moves the 30 s lease forward instead of waiting.
+
+## The journey with an unhappy provider
+Same test as in Phase 5, now with the persister as another process. One run with `redis_lua`: 40 captured and 17 failed payments, 10 webhooks doubled, 14 late; 30 orders
+paid, 10 to refund, 5 unpaid. All 30 units sold, no payment lost, all invariants and R1 hold.
+
+## Test results
+- Lint and types clean; **393 tests pass** (321 before the phase).
+- Concurrency suite: **20 of 20 runs passed**, 144 tests each (128 before), as five parallel lanes of four with their own databases.
+- Bugs put back on purpose: 36. One had no effect, because the line above it already refuses. Of the other 35, 31 were caught at first and one more only because my version of it
+  did not even run. The three real gaps (how long Redis keeps reservations, a hold that ends during the provider call, a reset while the persister writes) got tests in 68a. Now
+  all 35 are caught, and two unchanged copies pass.
+
+**One commit broke your rule.** `9de11f1` (step 62) was committed although 1 of 327 tests ended in an error: I read the end of the output and missed the exit code. The cause was the
+test setup (a Redis database number that does not exist), not the product. `61a`, the next commit, fixes it. Since then a script commits only when everything passed.
+
+**Not tested:** a power cut, a full disk, several API containers behind nginx, Redis losing its data during a sale (it stops with `503`; the repair is Phase 7), and Razorpay.
+
+## Commits
+On branch `phase-6-redis-lua`, not pushed.
+
+| Commit | Message |
+|---|---|
+| `55cfa9f` | 61 - configure Redis to keep stock safe and pin the behaviour redis_lua relies on |
+| `9de11f1` | 62 - add the ledger unique index, the saved reservation id and the stock epoch |
+| `731a097` | 61a - keep the Redis database numbers of the test parts in range |
+| `63fba4c` | 63 - add the Lua scripts that create, reserve, end holds and trim the stream |
+| `10048e2` | 64 - add the redis_lua strategy, refuse to refill a used sale and keep other strategies off its holds |
+| `f34e37a` | 65 - reserve under a lease with a saved reservation id, so a retry never takes a second unit |
+| `6ee9c77` | 66 - add the stream persister: in order, once, and one at a time |
+| `3d26979` | 67 - pay, release and close orders by what Redis decided, and finish interrupted payments |
+| `ba3f86e` | 68 - compare Redis with Postgres, reset sales into Redis, and survive killed processes |
+| `61a93e9` | 67a - let only a worker that can ask Redis close orders of a redis_lua sale |
+| `ec1edc7` | 68a - test three things that deliberate bugs showed to be untested |
+| (this one) | 69 - write ADR-0002 and the Phase 6 report |
+
+## Try it
+```
+make up && make migrate && make seed
+make burst STRATEGY=redis_lua
+uv run python -m benchmark.invariant
+uv run pytest -s tests/integration/test_crashes.py     # prints a CRASHES line
+```
+After `make seed` alone the demo sale has no stock in Redis and answers `503`; the burst resets it.
+
+## Open
+- **Your decision:** keep the idempotency lease in Postgres (D44), or move the key into `reserve.lua`?
+- Phase 7: rebuild Redis after data loss; find payments whose webhook never comes again; then choose `appendfsync` for good.
+- If Redis loses a sale's keys between warming and start, the sale answers `503` until an admin reset.
+- The manual Razorpay run from Phase 5.
+
+## Pull request
+Title: `Phase 6: redis_lua strategy`
+
+```markdown
+## What
+A sixth inventory strategy: Redis owns the stock and the holds of a sale, and Postgres follows through a stream.
+
+- Reserve, release, expiry and sale are Lua scripts that are safe to repeat; each writes its event in the same step
+- `stream_persister` applies the events to Postgres in order and once; one works, others stand by
+- The reservation id is saved with the idempotency lease before Redis is called, so a retry never takes a second unit
+- A payment that Redis accepted but Postgres did not commit is finished by the provider's next webhook; nothing closes the order meanwhile
+- Missing or unsafe Redis: `503`, never "sold out", never a refill
+- `sales.stock_epoch` says who owns a sale's stock; the other strategies leave those sales alone
+
+## Behaviour change for the other strategies
+An unpaid order becomes `FAILED` once the expiry worker has ended its hold, no longer at the deadline itself.
+
+## Migration
+`9eea4ed10ff2`: unique index on `inventory_ledger (reservation_id, event_type)`, `idempotency_keys.reservation_id`, `sales.stock_epoch`.
+
+## Measured (2,000 buyers, one API container, median of 3)
+| | atomic | redis_lua, fsync always |
+|---|---|---|
+| 100 units | 7.68 s | 9.68 s |
+| 2,000 units | 16.45 s | 12.91 s |
+
+The API's Python process is the limit, not Redis. Details in `docs/phases/phase-6.md`.
+
+## Tests
+393 pass, concurrency suite 20 of 20, API, persister and Redis killed during a sale without losing or overselling a unit.
+
+## Not included
+Rebuilding Redis after data loss (Phase 7).
+```

@@ -77,3 +77,9 @@ documentation ([Read Committed](https://www.postgresql.org/docs/16/transaction-i
 
 Tests: `tests/concurrency/test_idempotency.py`, `test_idempotency_lease.py`, `test_postgres_locking.py`,
 `tests/integration/test_idempotency.py`, `test_workers.py`.
+
+## Amendment (Phase 6): the lease for `redis_lua` reserve
+- The key row also stores `reservation_id`, chosen before Redis is called. A takeover continues with the same id.
+- After an error the lease is ended but the row stays. Deleting it, as checkout does, would lose the id, and a retry could take a second unit.
+- No key is saved for a sale that is not open: a saved key tells `warm` that units may be gone.
+- The "already sold out" shortcut asks Redis, not `sales.status`, which may lag. See ADR-0002.

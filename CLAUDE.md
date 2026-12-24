@@ -10,8 +10,8 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 6 (Redis + Lua strategy), branch `phase-6-redis-lua`. Plan approved 2026-12-24
-  (`docs/phases/phase-6.md`); being built by Claude on its own under the Phase 6 exception in section 10.
+- **Current phase:** Phase 6 (Redis + Lua strategy): built on branch `phase-6-redis-lua` (steps 61–69), **not pushed or reviewed yet**.
+  Result, measurements and open points: `docs/phases/phase-6.md`.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
@@ -19,7 +19,7 @@ run behind one interface so the same load test compares them. The owner builds i
   Phase 4 (Idempotency): merged into `main` (PR #5), CI green (confirmed 2026-12-23).
   Phase 5 (Orders + payments): merged into `main` (PR #6), CI green (confirmed 2026-12-24).
 - **Still open from Phase 5:** the manual Razorpay test-mode run, by the owner (steps in `docs/phases/phase-5.md`).
-- **Next step:** finish steps 61–69; then the owner reviews and pushes.
+- **Next step:** the owner reviews and pushes Phase 6. Phase 7 (reconciler, rebuilding Redis) needs an approved plan first.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -37,8 +37,8 @@ Dev: WSL2 + Docker Desktop (WSL backend), repo inside the WSL filesystem. Uvicor
 | Migrate / seed (real) | `make migrate` · `make seed` |
 | Tests (real; need `make up`) / concurrency suite 20× (real) | `make test` · `make test-concurrency` (`REPEAT=5`) |
 | Lint / format / types (real) | `make lint` · `make fmt` · `make typecheck` |
-| Burst (real; needs `make up migrate seed`; resets the demo sale) | `make burst` · `make burst STRATEGY=atomic` (restarts the api with it) · `make burst ARGS="--requests 500"` |
-| Check a sale's invariants from Postgres (real) | `uv run python -m benchmark.invariant [SALE_ID]` |
+| Burst (real; needs `make up migrate seed`; resets the demo sale) | `make burst` · `make burst STRATEGY=redis_lua` (restarts api and workers with it) · `make burst ARGS="--requests 500"` |
+| Check a sale's invariants from Postgres, and from Redis if it owns the stock (real) | `uv run python -m benchmark.invariant [SALE_ID]` |
 | Benchmarks | `make bench` · `make bench-all` · `make report` (writes `docs/benchmarks.md`) |
 | Chaos | `make chaos` |
 
@@ -52,8 +52,10 @@ Every worker is a **separate process/container**, never a thread in the API.
 - `app/schemas/`: Pydantic request/response models
 - `app/api/`: deps, health, admin, `v1/` routes (products, sales, queue, reservations, orders, webhooks)
 - `app/strategies/`: `InventoryStrategy` protocol (`base.py`), one file per strategy, `factory.py` (`INVENTORY_STRATEGY` env)
-- `app/lua/`: `reserve.lua`, `release.lua`, `rate_limit.lua`
-- `app/services/`: sales, reservations (hold state machine), checkout, ledger, idempotency, waiting_room, rate_limit, outbox, `payments/`
+- `app/lua/`: `create.lua`, `reserve.lua`, `end_hold.lua` (sell, release, expire), `trim.lua`; `rate_limit.lua` in Phase 8.
+  Called only through `app/strategies/redis_stock.py`
+- `app/services/`: sales, reservations (hold state machine), checkout, ledger, idempotency, waiting_room, rate_limit, outbox, `payments/`,
+  `stream.py` (applies the events of `redis_lua` to Postgres)
 - `app/observability/metrics.py`: Prometheus metrics
 - `workers/`: sale_scheduler, admitter, expiry_worker, stream_persister, outbox_relay, reconciler (+ `common.py` run loop)
 - `mock_payment/`: separate FastAPI service (port 8001) with latency/failure/duplicate/delayed-webhook knobs (`MOCK_*` env);
@@ -81,10 +83,12 @@ Only `naive` and `local_lock` are *expected* to violate I1/I2 (that is their pur
 - `pessimistic`: `SELECT … FOR UPDATE`. Correct; latency grows with contention.
 - `atomic`: single conditional `UPDATE … WHERE available >= :q RETURNING`. Correct; strong baseline.
 - `optimistic`: `version` check + bounded retries with jitter. Correct; degrades under hot contention.
-- `redis_lua`: one Lua script checks sold-out flag + customer count, moves available→held, writes the reservation hash + holds sorted set, `XADD`s an event; Redis owns holds during the sale; `stream_persister` writes Postgres async. Correct; fastest; needs reconciliation.
+- `redis_lua`: one Lua script checks sold-out flag + customer count, moves available→held, writes the reservation hash + holds sorted set, `XADD`s an event; Redis owns holds during the sale; `stream_persister` writes Postgres async. Correct as long as Redis
+  keeps its data; in our measurement slower than `atomic` when most buyers are refused,
+  faster when most succeed (`docs/phases/phase-6.md`). Postgres counters and ledger follow through the stream. Needs reconciliation (Phase 7).
 
 The per-customer limit (I6) and the SOLD_OUT flip are done **inside the same atomic step** as the decrement (same DB tx or same Lua script).
-Every strategy implements `release()` and `expire_due()` (one shared version for Postgres: `app/strategies/postgres.py`); `expiry_worker` only calls it.
+Every strategy implements `release()` and `expire_due()` (one shared version for Postgres: `app/strategies/postgres.py`; Redis has its own); `expiry_worker` only calls it.
 
 ## 8. Conventions
 - Type hints everywhere; mypy strict (`app/`, `workers/`); ruff clean.
@@ -92,11 +96,16 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 - Config only via env vars in `app/config.py`; document every variable in `.env.example`.
 - Money = integer paise; time = UTC `timestamptz`; IDs = UUID4; `tenant_id` on tenant-owned tables from day one.
 - Every inventory counter change happens in the same transaction as its ledger row (DB strategies).
-- Lock order everywhere: idempotency key or webhook event → order → reservation → inventory → sale (ADR-0003, 0004, 0005).
+- Lock order everywhere: persister lock → idempotency key or webhook event → order → reservation → inventory → sale (ADR-0002 to 0005).
+- `redis_lua` (ADR-0002): Redis is always called before Postgres commits, and every script is safe to repeat. Only `stream_persister` moves the
+  counters and ledger of such a sale; only the webhook writes `CONFIRMED`. Save the reservation id before calling Redis.
+- `sales.stock_epoch` says who owns the stock: empty = Postgres. Every Postgres query that ends or takes holds must check it (`in_postgres()`).
+- Anything unclear about Redis stock is `503 STOCK_UNAVAILABLE`, never "sold out", and never a refill.
 - A webhook is a claim: check it against our order before acting. Captured money ends on a `PAID` order or is marked
   `REFUND_REQUIRED` with an outbox event; never neither (ADR-0004).
 - A final "no" that must be replayed is a `Rejection`; any other `AppError` rolls back and is not stored (ADR-0003).
-- Time is compared with the database clock (`now()`), never a container clock. A hold is expired once `expires_at <= now()`; use `hold_is_live()` / `hold_is_overdue()`, not the bare status.
+- Time is compared with the clock of the store that decides: Postgres `now()`, or Redis `TIME` inside the scripts for `redis_lua`. Never a
+  container clock. A hold is expired once `expires_at <= now()`; use `hold_is_live()` / `hold_is_overdue()`, not the bare status.
 - State change + outbox row in one transaction.
 - Transaction boundaries are explicit and visible in service code.
 - Errors: RFC 9457 `application/problem+json` with a stable `code`.
@@ -124,7 +133,7 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
     change outside Phase 4, or anything irreversible: commit what is safe, write the blocker in `docs/phases/phase-4.md`.
   - **Exception, Phase 5 only, now over** (owner, 2026-12-23): the same rules on branch `phase-5-orders-payments`, messages `51 - …` to `59 - …`,
     fixes `51a - …`. Stop before the manual Razorpay run.
-  - **Exception, Phase 6 only** (owner, 2026-12-24): the same rules on branch `phase-6-redis-lua`, messages `61 - …` to `69 - …`,
+  - **Exception, Phase 6 only, now over** (owner, 2026-12-24): the same rules on branch `phase-6-redis-lua`, messages `61 - …` to `69 - …`,
     fixes `61a - …`. If something differs from the plan, take the option that keeps every invariant safe and record it here and in an ADR.
 - Never write code for a phase that hasn't been approved, and never start the next phase without the owner's confirmation.
 - Never use SQLite, or fake/mock Postgres or Redis, in tests: always real Postgres + Redis. (Mocking the
@@ -145,9 +154,7 @@ Written:
 - 0005: Hold lifecycle, lock order, ledger opening balance (`0005-hold-lifecycle-and-ledger.md`)
 - 0003: Idempotency: same transaction where possible, a lease where not (`0003-idempotency.md`)
 - 0004: Payments: webhooks as claims, late payments, refunds (`0004-late-payments.md`)
-
-Planned:
-- 0002: `redis_lua`: Redis owns hold state during a live sale; AOF durability trade-off (with measured data)
+- 0002: `redis_lua`: Redis owns the stock, Postgres follows; crashes, one persister, durability (`0002-redis-owns-the-stock.md`)
 
 Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D1 Idempotency keys scoped by (tenant_id, customer_id, key).
@@ -202,6 +209,22 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
   need no payment secrets.
 - D41 (2026-12-23) Razorpay blocks `ngrok.io` webhook URLs, so the manual run uses cloudflared or zrok (corrects D9).
 
+- D42 (2026-12-24) `appendfsync always` until Phase 7 can rebuild lost data; then choose with the measured numbers. → ADR-0002
+- D43 (2026-12-24) For `redis_lua` only, Postgres counters and ledger follow through the stream, not in the webhook's transaction. → ADR-0002
+- D44 (2026-12-24) The idempotency lease of `redis_lua` stays in Postgres (D2). It was measured; whether to keep it is an open question. → ADR-0002
+- D45 (2026-12-24, by Claude) `sales.stock_epoch` marks who owns a sale's stock and is part of every Redis key and event. → ADR-0002
+- D46 (2026-12-24, by Claude) `warm` also refuses a sale with an idempotency key in progress or with a stored `201`. → ADR-0002
+- D47 (2026-12-24, by Claude) For every strategy, an unpaid order is closed once its hold is `EXPIRED` or `RELEASED`, no longer by its deadline. → ADR-0004
+- D48 (2026-12-24, by Claude) A sale that is not open stores no idempotency key under `redis_lua`. → ADR-0003
+- D49 (2026-12-24, by Claude) Redis does not store the order id with a sold hold: a reservation has only one order, so "already sold" is enough. → ADR-0002
+
+Phase 6 notes (small, reversible; no ADR):
+- `make seed` alone gives a sale no stock in Redis: with `redis_lua`, reset it once (`make burst` does). Until then it answers `503`.
+- The admin report and `benchmark.invariant` add check **R1** (Redis = Postgres, nothing waiting) for sales whose stock is in Redis.
+- `stream_persister` runs with every strategy, so a change of strategy leaves no events behind. More than one is only a standby.
+- Tests need Redis database numbers of their own (`TEST_PART` keeps them apart); a test's Redis database is emptied, never the dev one (0).
+- Tests with real deadlines need a wide spread (±200 ms): a loaded machine wakes tasks late.
+
 Phase 5 notes (small, reversible; no ADR):
 - Tests replace the provider: `tests/payments.py` has a controllable fake and runs the real mock service in the same process.
 - `uv run pytest -s tests/integration/test_journey.py` prints a JOURNEY line per strategy with what happened.
@@ -241,7 +264,8 @@ Phase 0 notes (small, reversible; no ADR):
 - Problem `type` = `urn:flashguard:problem:<CODE>`. Ruff excludes `*.md` (ruff 0.17 would reformat code blocks in docs).
 
 ## 12. Open questions
-None.
+- `redis_lua` needs up to three short Postgres transactions per reserve, two of them for the idempotency lease (D44). Keep D2, or move the key
+  into `reserve.lua`? Numbers in `docs/phases/phase-6.md`; the owner decides.
 
 ## graphify
 
