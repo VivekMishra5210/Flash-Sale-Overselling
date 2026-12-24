@@ -380,6 +380,7 @@ async def test_unpaid_orders_fail_when_their_hold_is_over(
         async with sessionmaker() as session:
             started = await start_checkout(
                 session,
+                context.strategy,
                 FakeProvider(),
                 reservation_id=hold_id,
                 customer_id="a",
@@ -400,6 +401,9 @@ async def test_unpaid_orders_fail_when_their_hold_is_over(
     for sale_id in (overdue, paid, locked):
         await make_overdue(sessionmaker, sale_id=sale_id)
 
+    await expiry_worker.fail_unpaid_orders(context)
+    assert await status(orders[overdue]) == "PENDING_PAYMENT"  # the hold has not ended yet
+    await expiry_worker.tick(context)
     async with sessionmaker() as webhook, webhook.begin():
         await webhook.execute(select(Order).where(Order.sale_id == locked).with_for_update())
         await asyncio.wait_for(expiry_worker.fail_unpaid_orders(context), timeout=5)
@@ -409,7 +413,6 @@ async def test_unpaid_orders_fail_when_their_hold_is_over(
         "PAID",
         "PENDING_PAYMENT",
     ]
-    await expiry_worker.tick(context)  # the same once the hold is marked EXPIRED
     await expiry_worker.fail_unpaid_orders(context)
     assert await status(orders[locked]) == "FAILED"
     await pay(orders[overdue])  # late, but the units are free

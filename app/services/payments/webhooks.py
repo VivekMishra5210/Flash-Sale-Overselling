@@ -6,6 +6,10 @@ has its units, or on a payment marked REFUND_REQUIRED together with a `refund.re
 
 Lock order: event -> order -> reservation -> inventory -> sale. The order's row lock makes events of
 one order wait for each other, so the checks below cannot be overtaken.
+
+With `redis_lua`, Redis sells the units while this transaction is still open. If it then does not
+commit, the provider gets no 2xx and sends the event again; the strategy finds the units already
+sold to this order, and the second try finishes it (ADR-0002).
 """
 
 import uuid
@@ -30,6 +34,7 @@ from app.db.models import (
     Sale,
     SaleStatus,
 )
+from app.services.orders import late_reservation_id
 from app.services.outbox import OutboxType, add_order_event
 from app.services.payments.base import (
     EventKind,
@@ -46,6 +51,7 @@ from app.strategies.base import (
     Reserved,
     SaleClosed,
     SoldOut,
+    StockUnavailable,
 )
 
 logger = structlog.stdlib.get_logger(__name__)
@@ -261,20 +267,28 @@ async def _take_units_again(
         await session.execute(
             select(
                 Sale.per_customer_limit,
+                Sale.stock_epoch,
+                (
+                    Sale.status.in_([SaleStatus.LIVE, SaleStatus.SOLD_OUT])
+                    & (Sale.ends_at > func.now())
+                ).label("is_open"),
                 func.least(func.now() + ttl, Sale.ends_at, type_=DateTime(timezone=True)).label(
                     "expires_at"
                 ),
                 Reservation.quantity,
             )
             .join(Reservation, Reservation.sale_id == Sale.id)
-            .where(
-                Reservation.id == order.reservation_id,
-                Sale.status.in_([SaleStatus.LIVE, SaleStatus.SOLD_OUT]),
-                Sale.ends_at > func.now(),
-            )
+            .where(Reservation.id == order.reservation_id)
         )
-    ).one_or_none()
-    if sale is None:
+    ).one()
+    if strategy.in_redis != (sale.stock_epoch is not None):
+        # This process does not own the sale's stock, so it cannot tell whether the units are sold.
+        logger.error("wrong_strategy_for_sale", strategy=strategy.name)
+        raise StockUnavailable
+    reservation_id = late_reservation_id(order.id)
+    # An earlier delivery may have taken the units in Redis without committing here. That buyer has
+    # them, even if the sale has ended since.
+    if not sale.is_open and not await strategy.sold_in_redis([reservation_id]):
         return RefundReason.SALE_OVER
 
     # If the expiry worker has not returned the old hold's units yet, they still look taken, and
@@ -285,15 +299,14 @@ async def _take_units_again(
         tenant_id=order.tenant_id,
         customer_id=order.customer_id,
         quantity=sale.quantity,
-        reservation_id=uuid.uuid4(),
+        reservation_id=reservation_id,
         expires_at=sale.expires_at,
         per_customer_limit=sale.per_customer_limit,
+        stock_epoch=sale.stock_epoch,
     )
-    result = await strategy.reserve(session, command)
+    result = await strategy.reserve_sold(session, command)
     match result:
         case Reserved():
-            if not await strategy.commit_sale(session, command.reservation_id):
-                raise RuntimeError("a hold made in this transaction must be live")
             return command.reservation_id
         case SoldOut():
             return RefundReason.SOLD_OUT

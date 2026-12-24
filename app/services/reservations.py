@@ -261,6 +261,7 @@ async def release_reservation(
 ) -> None:
     """Safe to repeat: a hold that is already released or expired needs nothing more."""
     async with session.begin():
+        await strategy.persist_hold(session, reservation_id)
         # Read first, because the guard needs the sale. A hold's sale and customer never change.
         hold = (
             await session.execute(
@@ -280,7 +281,8 @@ async def release_reservation(
         status = await session.scalar(
             select(Reservation.status).where(Reservation.id == reservation_id)
         )
-        if status == ReservationStatus.CONFIRMED:
+        # Sold in Redis: paid, even if Postgres does not have the payment yet.
+        if status == ReservationStatus.CONFIRMED or await strategy.sold_in_redis([reservation_id]):
             raise AppError(
                 code="RESERVATION_NOT_RELEASABLE",
                 status=409,

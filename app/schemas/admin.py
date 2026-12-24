@@ -15,6 +15,8 @@ class RuntimeConfig(BaseModel):
     # Since the process started; None if the strategy never retries.
     conflicts: int | None
     retries: int | None
+    # redis_lua: payments that only a repeated webhook could finish; None for the others.
+    resumed_payments: int | None = None
 
 
 class SnapshotOut(BaseModel):
@@ -40,6 +42,7 @@ class SnapshotOut(BaseModel):
     stored_successes_matched: int
     stored_checkouts: int
     stored_checkouts_matched: int
+    interrupted_payments: int = 0
     promised_units: int
     oversold_units: int
 

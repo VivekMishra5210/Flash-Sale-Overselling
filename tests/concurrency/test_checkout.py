@@ -23,6 +23,7 @@ async def pay(
         try:
             started = await start_checkout(
                 session,
+                AtomicStrategy(),
                 provider,
                 reservation_id=reservation_id,
                 customer_id="a",

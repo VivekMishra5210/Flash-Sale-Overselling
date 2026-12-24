@@ -17,6 +17,7 @@ from app.db.models import (
     IdempotencyKey,
     Inventory,
     InventoryLedger,
+    LedgerEvent,
     Order,
     OrderStatus,
     Payment,
@@ -71,6 +72,9 @@ class SaleSnapshot:
     # order however often it is checked out.
     stored_checkouts: int
     stored_checkouts_matched: int
+    # redis_lua: holds that Redis sold but whose payment is not recorded. Normally only for a
+    # moment; one that stays is waiting for the provider to repeat its webhook.
+    interrupted_payments: int = 0
 
     @property
     def promised_units(self) -> int:
@@ -269,6 +273,17 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
         .correlate(Sale)
         .scalar_subquery()
     )
+    interrupted = (
+        select(func.count())
+        .select_from(InventoryLedger)
+        .join(Reservation, Reservation.id == InventoryLedger.reservation_id)
+        .where(
+            InventoryLedger.sale_id == sale_id,
+            InventoryLedger.event_type == LedgerEvent.SOLD,
+            Reservation.status != ReservationStatus.CONFIRMED,
+        )
+        .scalar_subquery()
+    )
     # One statement = one snapshot, so counters and reservations are read at the same instant even
     # while buyers are active (READ COMMITTED takes a new snapshot for every statement).
     statement = (
@@ -293,6 +308,7 @@ async def check_sale(session: AsyncSession, sale_id: uuid.UUID) -> InvariantRepo
             stored.c.stored_successes_matched,
             checkouts.c.stored_checkouts,
             checkouts.c.stored_checkouts_matched,
+            interrupted.label("interrupted_payments"),
         )
         .join(Inventory, Inventory.sale_id == Sale.id)
         .join(totals, true())

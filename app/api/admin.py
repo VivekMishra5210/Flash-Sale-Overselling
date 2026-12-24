@@ -30,6 +30,7 @@ async def get_invariants(
             naive_race_delay_ms=resources.settings.naive_race_delay_ms,
             conflicts=contention.conflicts if contention else None,
             retries=contention.retries if contention else None,
+            resumed_payments=resources.strategy.resumed_payments,
         ),
     )
 

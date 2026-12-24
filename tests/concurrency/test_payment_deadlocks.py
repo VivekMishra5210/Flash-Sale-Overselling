@@ -78,7 +78,7 @@ async def test_no_deadlock_between_payments_and_everything_else(
                 for sale_id in sale_ids:
                     await expire(sessionmaker, strategy, sale_id, limit=5)
                 async with sessionmaker() as session, session.begin():
-                    await fail_unpaid_orders(session, 5)
+                    await fail_unpaid_orders(session, strategy, 5)
             except DBAPIError as exc:
                 problems.append(repr(exc))
             await asyncio.sleep(0.005)
