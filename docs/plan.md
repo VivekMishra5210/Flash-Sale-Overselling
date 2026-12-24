@@ -277,10 +277,13 @@ Strategy is selected via `INVENTORY_STRATEGY` env var through `app/strategies/fa
    provider event id → check provider order id, amount and currency against our order (a mismatch is never confirmed, but
    recorded and marked for refund) → in ONE transaction: payment captured, order PAID, reservation CONFIRMED,
    `commit_sale` (held → sold), ledger row, outbox event `order.confirmed`.
+   For `redis_lua`, `commit_sale` first marks the hold SOLD in Redis, which decides between payment and expiry. The transaction then
+   writes everything above except the counters and the ledger row: those follow through the stream. If the transaction does not commit,
+   the provider's next delivery finds "already sold" and finishes the order; until then nothing closes the order as unpaid.
 6. **Payment failed** → only the attempt is recorded. The order stays PENDING_PAYMENT and the hold stays, so the buyer can
    retry until the hold expires. Then the units return as for any expired hold and the order becomes FAILED. (Razorpay
    asks for this: a failed payment can still be captured later. See ADR-0004.)
-7. **Release / cancel**: `DELETE /v1/reservations/{id}`.
+7. **Release / cancel**: `DELETE /v1/reservations/{id}`. For `redis_lua`, Redis releases the hold and Postgres follows through the stream.
 
 ### 8.3 Hold expiry (`expiry_worker`)
 A hold is expired once `expires_at <= now()` (database clock), wherever it is read; the worker only returns its stock.

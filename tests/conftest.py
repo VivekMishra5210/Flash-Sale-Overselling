@@ -6,6 +6,7 @@ Tests use their own database on that Postgres (`<name>_test`), created and migra
 never touch seeded or benchmark data."""
 
 import asyncio
+import os
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -17,11 +18,13 @@ from alembic import command
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
+from redis.asyncio import Redis
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import Settings
 from app.db.models import Product, Sale, SaleStatus, Tenant
+from app.db.redis import create_redis
 from app.db.session import create_engine, create_sessionmaker
 from app.main import create_app
 from app.services.ledger import create_inventory
@@ -30,9 +33,20 @@ from app.services.payments.base import PaymentProvider
 ADMIN_TOKEN = "test-admin-token"
 
 
+# Lets several parts of the suite run at the same time, each with its own databases:
+# TEST_PART=2 uses `<name>_test_2` and Redis database 12. Unset: `<name>_test` and 10.
+TEST_PART = os.environ.get("TEST_PART", "")
+
+
 def database_url_with_suffix(suffix: str) -> str:
     url = make_url(Settings().database_url)
-    return url.set(database=f"{url.database}{suffix}").render_as_string(hide_password=False)
+    part = f"_{TEST_PART}" if TEST_PART else ""
+    return url.set(database=f"{url.database}{suffix}{part}").render_as_string(hide_password=False)
+
+
+def redis_test_url() -> str:
+    base, _, _ = Settings().redis_url.rpartition("/")
+    return f"{base}/{10 + int(TEST_PART or 0)}"
 
 
 def recreate_database(url: str) -> None:
@@ -90,6 +104,7 @@ def settings(test_database_url: str) -> Settings:
     return Settings(
         environment="test",
         database_url=test_database_url,
+        redis_url=redis_test_url(),
         db_pool_size=20,
         inventory_strategy="naive",
         naive_race_delay_ms=0,
@@ -115,6 +130,15 @@ async def sessionmaker(settings: Settings) -> AsyncIterator[async_sessionmaker[A
     engine = create_engine(settings.database_url, pool_size=settings.db_pool_size)
     yield create_sessionmaker(engine)
     await engine.dispose()
+
+
+@pytest.fixture
+async def redis(settings: Settings) -> AsyncIterator[Redis]:
+    """Real Redis, with a database number of its own that is emptied for every test."""
+    client = create_redis(settings.redis_url)
+    await client.flushdb()
+    yield client
+    await client.aclose()
 
 
 class SaleFactory(Protocol):

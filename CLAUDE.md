@@ -10,16 +10,16 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 5 (Orders + payments). Plan approved 2026-12-23 (`docs/phases/phase-5.md`); being built
-  by Claude on its own under the Phase 5 exception in section 10. Built, tested and committed (51–59a) on
-  `phase-5-orders-payments`; not pushed. Not done: the manual Razorpay run.
+- **Current phase:** Phase 6 (Redis + Lua strategy), branch `phase-6-redis-lua`. Plan approved 2026-12-24
+  (`docs/phases/phase-6.md`); being built by Claude on its own under the Phase 6 exception in section 10.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
   Phase 3 (Reservation lifecycle + ledger): merged into `main` (PR #4), CI green (confirmed 2026-12-23).
   Phase 4 (Idempotency): merged into `main` (PR #5), CI green (confirmed 2026-12-23).
-- **Next step:** owner reviews, pushes, does the manual Razorpay run
-  (steps in `docs/phases/phase-5.md`).
+  Phase 5 (Orders + payments): merged into `main` (PR #6), CI green (confirmed 2026-12-24).
+- **Still open from Phase 5:** the manual Razorpay test-mode run, by the owner (steps in `docs/phases/phase-5.md`).
+- **Next step:** finish steps 61–69; then the owner reviews and pushes.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -122,8 +122,10 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
     `41 - <what this step did>` for step 1, `42 - …` for step 2; a fix to a committed step is a new commit `41a - <fix>`.
     Every commit passes `make lint typecheck test`. Stop only if correctness cannot be guaranteed, or for a new dependency, a
     change outside Phase 4, or anything irreversible: commit what is safe, write the blocker in `docs/phases/phase-4.md`.
-  - **Exception, Phase 5 only** (owner, 2026-12-23): the same rules on branch `phase-5-orders-payments`, messages `51 - …` to `59 - …`,
+  - **Exception, Phase 5 only, now over** (owner, 2026-12-23): the same rules on branch `phase-5-orders-payments`, messages `51 - …` to `59 - …`,
     fixes `51a - …`. Stop before the manual Razorpay run.
+  - **Exception, Phase 6 only** (owner, 2026-12-24): the same rules on branch `phase-6-redis-lua`, messages `61 - …` to `69 - …`,
+    fixes `61a - …`. If something differs from the plan, take the option that keeps every invariant safe and record it here and in an ADR.
 - Never write code for a phase that hasn't been approved, and never start the next phase without the owner's confirmation.
 - Never use SQLite, or fake/mock Postgres or Redis, in tests: always real Postgres + Redis. (Mocking the
   *payment provider* is expected: the `mock_payment` service and locally signed fake webhooks.)
