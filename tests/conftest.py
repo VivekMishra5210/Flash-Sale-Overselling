@@ -34,7 +34,7 @@ ADMIN_TOKEN = "test-admin-token"
 
 
 # Lets several parts of the suite run at the same time, each with its own databases:
-# TEST_PART=2 uses `<name>_test_2` and Redis database 12. Unset: `<name>_test` and 10.
+# TEST_PART=2 uses `<name>_test_2` and Redis database 3. Unset: `<name>_test` and 1. At most 14.
 TEST_PART = os.environ.get("TEST_PART", "")
 
 
@@ -46,7 +46,7 @@ def database_url_with_suffix(suffix: str) -> str:
 
 def redis_test_url() -> str:
     base, _, _ = Settings().redis_url.rpartition("/")
-    return f"{base}/{10 + int(TEST_PART or 0)}"
+    return f"{base}/{1 + int(TEST_PART or 0)}"
 
 
 def recreate_database(url: str) -> None:
