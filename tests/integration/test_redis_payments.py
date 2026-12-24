@@ -236,6 +236,9 @@ async def test_an_interrupted_late_payment_keeps_its_unit(
     assert await send_webhook(shop.client, order, payment_id=f"pay-{sale_id}") >= 500
     await shop.run_workers(sale_id)
     assert (await state(shop.sessions, shop.strategy, sale_id)).sold == 1
+    # A worker that runs another strategy cannot ask Redis, so it must not close the order either.
+    async with shop.sessions() as session, session.begin():
+        assert await orders.fail_unpaid_orders(session, AtomicStrategy(), 100) == 0
     before = await order_state(shop.sessions, order)
     assert (before.order, before.reservation) == ("PENDING_PAYMENT", "EXPIRED")
     if sale_ends:

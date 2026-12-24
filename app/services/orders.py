@@ -4,11 +4,11 @@ import uuid
 from typing import Any
 
 import structlog
-from sqlalchemy import CursorResult, select, update
+from sqlalchemy import CursorResult, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
-from app.db.models import Order, OrderStatus, Reservation, ReservationStatus
+from app.db.models import Order, OrderStatus, Reservation, ReservationStatus, Sale
 from app.schemas.orders import OrderResponse
 from app.strategies.base import InventoryStrategy
 
@@ -50,11 +50,15 @@ async def fail_unpaid_orders(session: AsyncSession, strategy: InventoryStrategy,
     paid, and its next webhook finishes it. The same can happen to a late payment, whose units
     belong to a new reservation. So Redis is asked too; the row locks keep webhooks out while we do
     that."""
+    # A process that cannot ask Redis leaves such a sale to one that can.
+    can_tell = true() if strategy.in_redis else Sale.stock_epoch.is_(None)
     unpaid = (
         await session.execute(
             select(Order.id, Order.reservation_id)
             .join(Reservation, Reservation.id == Order.reservation_id)
+            .join(Sale, Sale.id == Order.sale_id)
             .where(
+                can_tell,
                 Order.status == OrderStatus.PENDING_PAYMENT,
                 Reservation.status.in_([ReservationStatus.EXPIRED, ReservationStatus.RELEASED]),
             )
