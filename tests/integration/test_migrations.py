@@ -58,3 +58,17 @@ def test_existing_sales_get_their_counters_as_opening_balance() -> None:
         "FROM inventory_ledger",
     )
     assert rows == [("ADJUSTED", None, 5, 3, 2)]
+
+
+def test_the_ledger_takes_each_event_of_a_reservation_once() -> None:
+    """What makes a stream event that is read twice harmless (ADR-0002)."""
+    url = database_url_with_suffix("_test_migrations")
+    recreate_database(url)
+    command.upgrade(alembic_config(url), "head")
+    index = run_sql(
+        url,
+        "SELECT indexdef FROM pg_indexes "
+        "WHERE indexname = 'uq_inventory_ledger_reservation_id_event_type'",
+    )
+    assert len(index) == 1
+    assert "UNIQUE" in str(index[0][0])

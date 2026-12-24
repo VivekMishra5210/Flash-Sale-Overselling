@@ -36,6 +36,9 @@ class IdempotencyKey(Base):
     sale_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sales.id"), index=True)
     request_hash: Mapped[str] = mapped_column(String(64))  # SHA-256, hex
     status: Mapped[str] = mapped_column(String(20))
+    # Lease mode of `redis_lua`: the reservation this request makes, saved before Redis is called,
+    # so that a retry after a crash finds it. No foreign key: the row may not be in Postgres yet.
+    reservation_id: Mapped[uuid.UUID | None]
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     response_code: Mapped[int | None]
     response_body: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
