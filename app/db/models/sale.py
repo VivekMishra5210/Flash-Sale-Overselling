@@ -45,3 +45,6 @@ class Sale(Base):
     # sale alone. Part of every Redis key name and stream event. A reset gives a new one, so nothing
     # from before it can touch the new stock (ADR-0002).
     stock_epoch: Mapped[uuid.UUID | None]
+    # Set while the reconciler checks or rebuilds this stock (ADR-0006). Nothing is sold, paid or
+    # released meanwhile. Its value also says whose pause it is.
+    stock_paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

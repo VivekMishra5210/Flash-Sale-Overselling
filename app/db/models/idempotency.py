@@ -3,7 +3,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -27,6 +27,11 @@ class IdempotencyKey(Base):
         ),
         CheckConstraint(
             "(status = 'IN_PROGRESS') = (locked_until IS NOT NULL)", name="in_progress_has_lease"
+        ),
+        Index(  # finding the proof of a reservation that Redis has lost
+            "ix_idempotency_keys_reservation_id",
+            "reservation_id",
+            postgresql_where=text("reservation_id IS NOT NULL"),
         ),
     )
 

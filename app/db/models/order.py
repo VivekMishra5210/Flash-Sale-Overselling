@@ -27,6 +27,14 @@ class OrderStatus(StrEnum):
     REFUND_REQUIRED = "REFUND_REQUIRED"  # paid too late and the units are gone
 
 
+class ReviewReason(StrEnum):
+    """Why a person should look at an order that is still unpaid after 48 hours (ADR-0006)."""
+
+    SOLD_WITHOUT_PAYMENT = "sold_without_payment"  # Redis sold the units, the provider has no money
+    PROVIDER_SILENT = "provider_silent"  # it could not be asked, so money may have been taken
+    NO_PAYMENT_FOUND = "no_payment_found"  # normally a buyer who just did not pay
+
+
 class PaymentStatus(StrEnum):
     """What happened to the money of one attempt."""
 
@@ -45,6 +53,17 @@ class Order(Base):
         Index(  # the sweep for unpaid orders whose hold is over
             "ix_orders_pending", "created_at", postgresql_where=text("status = 'PENDING_PAYMENT'")
         ),
+        CheckConstraint(
+            f"review_reason IS NULL OR {one_of('review_reason', ReviewReason)}",
+            name="review_reason_valid",
+        ),
+        Index(  # the orders the provider is still asked about
+            "ix_orders_unsettled",
+            "created_at",
+            postgresql_where=text(
+                "status IN ('PENDING_PAYMENT', 'FAILED') AND review_reason IS NULL"
+            ),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -58,6 +77,9 @@ class Order(Base):
     provider_order_id: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(20))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # When the provider was last asked whether this order was paid after all.
+    provider_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_reason: Mapped[str | None] = mapped_column(String(40))
 
 
 class Payment(Base):
