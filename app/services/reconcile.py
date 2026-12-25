@@ -20,7 +20,7 @@ import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 import structlog
@@ -162,6 +162,26 @@ async def resume(
     return resumed is not None
 
 
+async def sales_to_reconcile(
+    session: AsyncSession, strategy: InventoryStrategy, retention: timedelta
+) -> Sequence[uuid.UUID]:
+    """Inside the caller's transaction: the sales whose stock this strategy owns. For redis_lua from
+    the moment the stock is in Redis. Not long after the end: then nothing can change any more, and
+    Redis may soon forget the sale."""
+    owned = (
+        Sale.stock_epoch.is_not(None)
+        if strategy.in_redis
+        else Sale.stock_epoch.is_(None) & (Sale.status != SaleStatus.SCHEDULED)
+    )
+    sales = await session.scalars(
+        select(Sale.id)
+        .where(owned, Sale.ends_at > func.now() - retention)
+        # Closed ones first: buyers are waiting.
+        .order_by(Sale.stock_paused_at.asc().nulls_last(), Sale.ends_at)
+    )
+    return sales.all()
+
+
 async def reconcile_sale(
     engine: AsyncEngine,
     strategy: InventoryStrategy,
@@ -182,6 +202,28 @@ async def reconcile_sale(
         if strategy.in_redis or epoch is not None:
             return Outcome.SKIPPED
         return await reconcile_postgres_sale(session, strategy, sale_id)
+
+
+async def reconcile_now(
+    session: AsyncSession,
+    engine: AsyncEngine,
+    strategy: InventoryStrategy,
+    provider: PaymentProvider,
+    retention: timedelta,
+    sale_id: uuid.UUID | None = None,
+) -> list[tuple[uuid.UUID, Outcome]] | None:
+    """All sales, or one; None if that one does not exist."""
+    async with session.begin():
+        if sale_id is None:
+            sale_ids = await sales_to_reconcile(session, strategy, retention)
+        elif await session.get(Sale, sale_id) is None:
+            return None
+        else:
+            sale_ids = [sale_id]
+    return [
+        (id_, await reconcile_sale(engine, strategy, provider, id_, thorough=True))
+        for id_ in sale_ids
+    ]
 
 
 # --- Stock in Postgres ---

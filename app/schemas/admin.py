@@ -3,6 +3,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict
 
 from app.services.invariants import CheckStatus
+from app.services.reconcile import Outcome
 
 
 class RuntimeConfig(BaseModel):
@@ -67,10 +68,27 @@ class CheckOut(BaseModel):
     detail: str
 
 
+class DriftOut(BaseModel):
+    """What the reconciler has found so far."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    paused: bool  # it is working on the sale, or needs a person; nothing is sold meanwhile
+    repaired: int
+    reported: int  # found, but not repaired
+    dismissed: int  # false alarms
+
+
+class ReconciledOut(BaseModel):
+    sale_id: uuid.UUID
+    outcome: Outcome
+
+
 class InvariantsResponse(BaseModel):
     sale_id: uuid.UUID
     ok: bool
     snapshot: SnapshotOut
     checks: list[CheckOut]
     redis: RedisOut | None = None
+    drift: DriftOut | None = None
     runtime: RuntimeConfig

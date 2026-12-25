@@ -11,7 +11,7 @@ import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -401,6 +401,23 @@ class EventStream:
             if len(entries) < BATCH:
                 return
             after = entries[-1][0]
+
+    async def backlog(self) -> tuple[int, timedelta]:
+        """The stream's length, and how long its oldest entry that Postgres may lack has waited."""
+        length = int(await self._redis.xlen(EVENTS))
+        if not length:
+            return 0, timedelta(0)
+        after = "-"
+        for group in await self._redis.xinfo_groups(EVENTS):
+            if group["name"] == GROUP:
+                oldest = (await self._redis.xpending(EVENTS, GROUP))["min"]
+                after = oldest or f"({group['last-delivered-id']}"
+        entries = await self._redis.xrange(EVENTS, after, "+", count=1)
+        if not entries:
+            return length, timedelta(0)
+        seconds, microseconds = await self._redis.time()
+        now = timedelta(seconds=int(seconds), microseconds=int(microseconds))
+        return length, now - timedelta(milliseconds=entry_order(entries[0][0])[0])
 
     async def waiting(self) -> int:
         """Entries that Postgres may not have yet. 0 = drained."""

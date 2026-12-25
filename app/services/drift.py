@@ -357,6 +357,38 @@ async def read_postgres_stock(session: AsyncSession, sale_id: uuid.UUID) -> Post
 # --- Reports ---
 
 
+@dataclass(frozen=True, slots=True)
+class DriftSummary:
+    paused: bool
+    repaired: int
+    reported: int
+    dismissed: int
+
+
+async def summary(session: AsyncSession, sale_id: uuid.UUID) -> DriftSummary:
+    """Since the sale exists, resets included."""
+
+    def reports(action: DriftAction) -> Any:
+        return (
+            select(func.count())
+            .where(DriftReport.sale_id == Sale.id, DriftReport.action == action)
+            .scalar_subquery()
+        )
+
+    async with session.begin():
+        row = (
+            await session.execute(
+                select(
+                    Sale.stock_paused_at.is_not(None),
+                    reports(DriftAction.REPAIRED),
+                    reports(DriftAction.REPORTED),
+                    reports(DriftAction.DISMISSED),
+                ).where(Sale.id == sale_id)
+            )
+        ).one()
+    return DriftSummary(*row)
+
+
 async def report(
     session: AsyncSession, sale_id: uuid.UUID, drift: Drift, action: DriftAction
 ) -> None:

@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     log_json: bool = True
 
     # Upper bound on transactions running at once in one API container. Keep
-    # replicas x (this + 1 for the health checks) + 1 per worker
+    # replicas x (this + 1 for the health checks) + 1 per worker (reconciler: 2)
     # below Postgres's max_connections (100 by default).
     db_pool_size: int = Field(default=20, ge=1)
 
@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     # The stream persister: how far Postgres may lag behind Redis, and events per transaction.
     persister_interval_ms: int = Field(default=100, ge=10, le=60_000)
     persister_batch_size: int = Field(default=500, ge=1, le=2000)
+    # The reconciler: how often every sale is checked. A sale that Redis lost is closed until then.
+    reconcile_interval_ms: int = Field(default=5000, ge=10, le=600_000)
+    # The outbox relay: how often it looks for new events, and events per transaction.
+    outbox_interval_ms: int = Field(default=500, ge=10, le=60_000)
+    outbox_batch_size: int = Field(default=100, ge=1, le=1000)
     scheduler_interval_ms: int = Field(default=1000, ge=10, le=60_000)
     # The expiry worker also deletes idempotency keys older than this. Until then a repeated
     # request gets its original answer.
