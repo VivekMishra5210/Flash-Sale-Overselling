@@ -160,6 +160,24 @@ class WaitingRoom:
         rules = await self._queue_of(session, sale_id)
         return await self._look(rules, customer_id, ticket, place)
 
+    async def admitted_until(
+        self, session: AsyncSession, sale_id: uuid.UUID, customer_id: str, token: str | None
+    ) -> datetime | None:
+        """Until when this buyer may reserve, or None if the sale has no waiting room. The time may
+        be over: only Postgres's clock can tell, and an earlier answer is replayed all the same.
+
+        A missing or forged token ends here, without Postgres."""
+        rules = await self.rules(session, sale_id)
+        if not rules.enabled:
+            return None
+        until = self.keys.valid_until(token, sale_id, customer_id)
+        if until is None:
+            structlog.contextvars.bind_contextvars(
+                sale_id=str(sale_id), tenant_id=str(rules.tenant_id)
+            )
+            raise admission_required("Join the queue, and reserve when you are admitted.")
+        return until
+
     async def _look(
         self, rules: QueueRules, customer_id: str, ticket: str, place: float | None = None
     ) -> QueueTicket:
@@ -266,6 +284,13 @@ def create_waiting_room(settings: Settings, redis: Redis) -> WaitingRoom:
             raise ValueError("WAITING_ROOMS=on needs ADMISSION_SECRET")
         keys = AdmissionKeys(secret)
     return WaitingRoom(redis, keys, settings.queue_max_waiting)
+
+
+def admission_required(detail: str) -> AppError:
+    # Not a Rejection: with a valid token the same request may succeed.
+    return AppError(
+        code="ADMISSION_REQUIRED", status=403, title="Admission required", detail=detail
+    )
 
 
 def waiting_rooms_off() -> AppError:

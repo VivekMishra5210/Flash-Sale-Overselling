@@ -125,6 +125,8 @@ async def get_tenant_id(
 TenantIdDep = Annotated[uuid.UUID, Depends(get_tenant_id)]
 StrategyDep = Annotated[InventoryStrategy, Depends(get_strategy)]
 WaitingRoomDep = Annotated[WaitingRoom, Depends(get_waiting_room)]
+# Only for sales with a waiting room.
+AdmissionTokenDep = Annotated[str | None, Header(alias="X-Admission-Token")]
 TicketIdPath = Annotated[str, Path(max_length=64)]
 PaymentsDep = Annotated[PaymentProvider, Depends(get_payments)]
 # The value ends up in logs and in the database, so only short, plain identifiers are accepted.

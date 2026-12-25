@@ -176,6 +176,10 @@ class InventoryStrategy(Protocol):
             raise RuntimeError("a hold made in this transaction must be live")
         return result
 
+    async def knows_reservation(self, stock_epoch: uuid.UUID, reservation_id: uuid.UUID) -> bool:
+        """`in_redis` only: whether an earlier attempt made this reservation in this stock."""
+        return False
+
     async def persist_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> None:
         """Make sure Postgres has the reservation's row, with its current status. Only `in_redis`
         strategies can be ahead of Postgres. Raises StockUnavailable if Redis lost the hold."""

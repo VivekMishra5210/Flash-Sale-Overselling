@@ -13,9 +13,7 @@ import hashlib
 import hmac
 import re
 import uuid
-from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import Enum
 
 import jwt
 
@@ -24,17 +22,6 @@ _EARLY = "e"
 _TICKET = re.compile(r"(e|[0-9]{1,16})\.([0-9a-f]{32})")
 _ALGORITHM = "HS256"
 _AUDIENCE = "flashguard-admission"
-
-
-class Token(Enum):
-    VALID = "valid"  # signed by us for this sale and buyer; `expires_at` says until when
-    INVALID = "invalid"  # missing, forged, or somebody else's
-
-
-@dataclass(frozen=True, slots=True)
-class CheckedToken:
-    state: Token
-    expires_at: datetime | None = None
 
 
 class AdmissionKeys:
@@ -78,10 +65,13 @@ class AdmissionKeys:
         }
         return jwt.encode(claims, self._tokens, algorithm=_ALGORITHM)
 
-    def check_token(self, token: str | None, sale_id: uuid.UUID, customer_id: str) -> CheckedToken:
-        """Not whether it has expired: Postgres's clock decides that, not this process's."""
+    def valid_until(
+        self, token: str | None, sale_id: uuid.UUID, customer_id: str
+    ) -> datetime | None:
+        """None if the token is missing, forged or somebody else's. The time may be over already:
+        Postgres's clock decides that, not this process's."""
         if token is None:
-            return CheckedToken(Token.INVALID)
+            return None
         try:
             claims = jwt.decode(
                 token,
@@ -92,10 +82,9 @@ class AdmissionKeys:
             )
             expires_at = datetime.fromtimestamp(claims["exp"], UTC)
         except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError):
-            return CheckedToken(Token.INVALID)
-        if (claims["sale"], claims["sub"]) != (str(sale_id), customer_id):
-            return CheckedToken(Token.INVALID)
-        return CheckedToken(Token.VALID, expires_at)
+            return None
+        ours = (claims["sale"], claims["sub"]) == (str(sale_id), customer_id)
+        return expires_at if ours else None
 
 
 def _sign(key: bytes, sale_id: uuid.UUID, customer_id: str, place: str = "") -> bytes:

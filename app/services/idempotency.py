@@ -80,6 +80,7 @@ async def run_in_transaction(
     success_code: int,
     operation: Callable[[], Awaitable[BaseModel]],
     known_rejection: Rejection | None = None,
+    refuse_new: AppError | None = None,
 ) -> Outcome:
     """Run `operation` once per key, inside the caller's open transaction.
 
@@ -87,7 +88,10 @@ async def run_in_transaction(
     exception propagates and rolls the key back, so the client can try again with the same key.
 
     `known_rejection`: the answer for a new key is already certain, so it is stored with the key in
-    one statement and `operation` does not run. Most requests of a flash sale end like this."""
+    one statement and `operation` does not run. Most requests of a flash sale end like this.
+
+    `refuse_new`: raised if the key is new; an earlier answer is still replayed. Checked here and
+    not before, because only the INSERT waits for a first request that has not committed yet."""
     known = _rejected(known_rejection) if known_rejection else None
     # The row's IN_PROGRESS state is never visible to others: it is completed before the commit.
     # A concurrent duplicate waits here until this transaction ends (test_postgres_locking.py).
@@ -109,6 +113,8 @@ async def run_in_transaction(
     )
     if claimed is None:
         return await _stored_outcome(session, request)
+    if refuse_new:
+        raise refuse_new
     if known:
         return known
     return await _run_and_store(session, request, success_code, operation)
@@ -120,6 +126,7 @@ async def acquire_lease(
     *,
     reservation_id: uuid.UUID | None = None,
     known_rejection: Rejection | None = None,
+    refuse_new: AppError | None = None,
 ) -> Lease | Outcome:
     """In its own short transaction: the right to do the work, or the stored answer.
 
@@ -128,7 +135,8 @@ async def acquire_lease(
 
     `reservation_id` is saved with a new key. A takeover gets the one saved first, because the
     former owner may have used it already. `known_rejection`: as in `run_in_transaction`, for a new
-    key only; an unfinished one may hide a success, so its work is done again."""
+    key only; an unfinished one may hide a success, so its work is done again. `refuse_new`: as in
+    `run_in_transaction`; so a lease in spite of it is always a takeover."""
     known = _rejected(known_rejection) if known_rejection else None
     async with session.begin():
         new = (
@@ -149,6 +157,8 @@ async def acquire_lease(
             .returning(IdempotencyKey.locked_until, IdempotencyKey.reservation_id)
         )
         row = (await session.execute(new)).one_or_none()
+        if row is not None and refuse_new is not None:
+            raise refuse_new
         if row is not None and known is not None:
             return known
         if row is None:

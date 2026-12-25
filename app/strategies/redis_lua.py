@@ -305,6 +305,11 @@ class RedisLuaStrategy(InventoryStrategy):
         changed, _ = await self._end_open_hold(session, reservation_id, HoldStatus.EXPIRED)
         return changed
 
+    async def knows_reservation(self, stock_epoch: uuid.UUID, reservation_id: uuid.UUID) -> bool:
+        async with self._in_redis() as stock:
+            [status] = await stock.statuses_in(stock_epoch, [reservation_id])
+        return status is not None
+
     async def persist_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> None:
         async with self._in_redis() as stock:
             hold = await stock.find(reservation_id)

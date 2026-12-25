@@ -2,7 +2,14 @@ import uuid
 
 from fastapi import APIRouter, Response
 
-from app.api.deps import CustomerIdDep, IdempotencyKeyDep, SessionDep, StrategyDep
+from app.api.deps import (
+    AdmissionTokenDep,
+    CustomerIdDep,
+    IdempotencyKeyDep,
+    SessionDep,
+    StrategyDep,
+    WaitingRoomDep,
+)
 from app.schemas.reservations import ReservationCreate, ReservationResponse
 from app.services import reservations
 from app.services.idempotency import REPLAYED_HEADER
@@ -18,7 +25,9 @@ async def create_reservation(
     idempotency_key: IdempotencyKeyDep,
     session: SessionDep,
     strategy: StrategyDep,
+    waiting_room: WaitingRoomDep,
     response: Response,
+    admission_token: AdmissionTokenDep = None,
 ) -> ReservationResponse:
     created = await reservations.create_reservation(
         session,
@@ -27,6 +36,8 @@ async def create_reservation(
         customer_id=customer_id,
         quantity=body.quantity,
         idempotency_key=idempotency_key,
+        waiting_room=waiting_room,
+        admission_token=admission_token,
     )
     if created.replayed:
         response.headers[REPLAYED_HEADER] = "true"

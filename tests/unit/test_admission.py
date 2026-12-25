@@ -10,7 +10,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from app.config import Settings
-from app.core.admission import AdmissionKeys, Token
+from app.core.admission import AdmissionKeys
 from app.main import create_app
 from app.services.waiting_room import (
     LONGEST_POLL_S,
@@ -86,16 +86,14 @@ def test_a_ticket_brings_back_its_place_only_for_its_owner(keys: AdmissionKeys) 
 
 def test_a_token_is_for_one_sale_and_one_buyer(keys: AdmissionKeys) -> None:
     token = keys.token(SALE, "c", LATER)
-    checked = keys.check_token(token, SALE, "c")
-    assert (checked.state, checked.expires_at) == (Token.VALID, LATER)
-    assert keys.check_token(token, SALE, "d").state is Token.INVALID
-    assert keys.check_token(token, OTHER_SALE, "c").state is Token.INVALID
+    assert keys.valid_until(token, SALE, "c") == LATER
+    assert keys.valid_until(token, SALE, "d") is None
+    assert keys.valid_until(token, OTHER_SALE, "c") is None
 
 
 def test_an_expired_token_is_genuine_and_says_since_when(keys: AdmissionKeys) -> None:
     past = LATER - timedelta(days=1)
-    checked = keys.check_token(keys.token(SALE, "c", past), SALE, "c")
-    assert (checked.state, checked.expires_at) == (Token.VALID, past)
+    assert keys.valid_until(keys.token(SALE, "c", past), SALE, "c") == past
 
 
 def test_forged_tokens_are_invalid(keys: AdmissionKeys) -> None:
@@ -117,7 +115,7 @@ def test_forged_tokens_are_invalid(keys: AdmissionKeys) -> None:
         AdmissionKeys("x" * 40).token(SALE, "c", LATER),
         keys.ticket(SALE, "c", None),
     ):
-        assert keys.check_token(forged, SALE, "c").state is Token.INVALID
+        assert keys.valid_until(forged, SALE, "c") is None
 
 
 @pytest.mark.parametrize("missing", ["exp", "sub", "sale", "aud"])
@@ -127,10 +125,10 @@ def test_a_token_without_all_claims_is_invalid(keys: AdmissionKeys, missing: str
         "exp": int(LATER.timestamp()),
     }  # fmt: skip
     signed = jwt.encode(claims, keys._tokens, algorithm="HS256")
-    assert keys.check_token(signed, SALE, "c").state is Token.VALID
+    assert keys.valid_until(signed, SALE, "c") == LATER
     del claims[missing]
     signed = jwt.encode(claims, keys._tokens, algorithm="HS256")
-    assert keys.check_token(signed, SALE, "c").state is Token.INVALID
+    assert keys.valid_until(signed, SALE, "c") is None
 
 
 # --- The secret ---
