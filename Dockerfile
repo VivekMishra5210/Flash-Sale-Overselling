@@ -37,4 +37,8 @@ EXPOSE 8000
 
 # --workers 1 always: in-process state (e.g. the local_lock strategy) depends on it, and scaling
 # is done with container replicas (CLAUDE.md D11).
-CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+# On SIGTERM: for 3 s it goes on answering but closes each connection afterwards, so that nginx moves
+# away; then it finishes what is running (5 s). Together less than Docker's 10 s before SIGKILL.
+# Idle connections stay open longer than nginx's 60 s, so a request never meets one being closed.
+CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", \
+     "--timeout-keep-alive", "75", "--timeout-lame-duck", "3", "--timeout-graceful-shutdown", "5"]

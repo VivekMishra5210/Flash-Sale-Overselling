@@ -21,6 +21,8 @@ PORTS = {
     "API_PORT": 18000,
     "MOCK_PAYMENT_PORT": 18001,
     "API_B_PORT": 18002,
+    "API_C_PORT": 18003,
+    "NGINX_PORT": 18080,
 }
 PROJECT_LABEL = "com.docker.compose.project"
 DIRECTORY_LABEL = "com.docker.compose.project.working_dir"

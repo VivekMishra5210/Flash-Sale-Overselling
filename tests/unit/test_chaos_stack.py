@@ -177,6 +177,6 @@ def test_its_ports_are_not_those_of_the_dev_stack() -> None:
     assert len(published) == text.count("127.0.0.1:${")
     names = {name for name, _ in published}
     defaults = {int(port) for _, port in published}
-    assert defaults == {5432, 6379, 8000, 8001, 8002}
+    assert defaults == {5432, 6379, 8000, 8001, 8002, 8003, 8080}
     assert names == set(PORTS)  # so every port is really moved
     assert not defaults & set(PORTS.values())

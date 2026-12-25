@@ -34,6 +34,10 @@ from app.strategies.factory import create_strategy
 
 logger = structlog.stdlib.get_logger(__name__)
 
+# Between two statements of a transaction there is never anything slow: the provider is not called
+# there, and Redis gets 2 s. So this only ever ends the transactions of a frozen process.
+IDLE_IN_TRANSACTION_S = 10
+
 
 def create_app(
     settings: Settings | None = None, payments: PaymentProvider | None = None
@@ -46,7 +50,11 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Clients are created lazily (no connection yet), so the API starts even if Postgres or
         # Redis is down; /readyz reports that instead of the process crash-looping.
-        engine = create_engine(settings.database_url, pool_size=settings.db_pool_size)
+        engine = create_engine(
+            settings.database_url,
+            pool_size=settings.db_pool_size,
+            idle_in_transaction_s=IDLE_IN_TRANSACTION_S,
+        )
         health_engine = create_health_engine(settings.database_url)
         redis = create_redis(settings.redis_url)
         provider = payments or create_provider(settings)
