@@ -109,6 +109,12 @@ class InventoryStrategy(Protocol):
         return False
 
     @property
+    def loses_updates(self) -> bool:
+        """Built to show a bug. The reconciler reports what it breaks and repairs nothing, because a
+        repair would hide the evidence."""
+        return False
+
+    @property
     def resumed_payments(self) -> int | None:
         """Payments finished by a repeated webhook, after Redis had sold the units but Postgres did
         not commit. Since the process started; None if that cannot happen."""

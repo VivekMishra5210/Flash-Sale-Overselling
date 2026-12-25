@@ -8,7 +8,7 @@ and a hold from before still points to the old ones.
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -21,6 +21,7 @@ from redis.exceptions import ResponseError
 EVENTS = "fg:events"  # the stream; workers/stream_persister.py reads it
 GROUP = "postgres"
 _EPOCHS = "fg:epochs"  # hash: epoch -> sale id, for expiry
+BATCH = 500  # commands per round trip
 
 _LUA = Path(__file__).parent.parent / "lua"
 
@@ -91,6 +92,18 @@ class Counters:
     sold: int
 
 
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    counters: Counters | None  # None if Redis does not have the sale
+    last_entry_id: str  # of the stream, at the same moment
+
+
+def entry_order(entry_id: str) -> tuple[int, int]:
+    """Stream ids are `<milliseconds>-<number>`; as text they would sort wrongly."""
+    milliseconds, _, number = entry_id.partition("-")
+    return int(milliseconds), int(number or 0)
+
+
 def _to_ms(moment: datetime) -> int:
     return int(moment.timestamp() * 1000)
 
@@ -130,9 +143,9 @@ class RedisStock:
         # redis-py types every reply as bytes or str; ours are str (decode_responses).
         self._redis: Any = redis
         self._keep_after_end_s = keep_after_end_s
-        self._create, self._reserve, self._end_hold = (
+        self._create, self._reserve, self._end_hold, self._snapshot = (
             redis.register_script((_LUA / name).read_text())
-            for name in ("create.lua", "reserve.lua", "end_hold.lua")
+            for name in ("create.lua", "reserve.lua", "end_hold.lua", "snapshot.lua")
         )
 
     async def create(self, epoch: uuid.UUID, sale: SaleStock) -> bool:
@@ -250,6 +263,30 @@ class RedisStock:
         available, held, sold = (int(value) for value in values if value is not None)
         return Counters(available, held, sold)
 
+    async def snapshot(self, epoch: uuid.UUID) -> Snapshot:
+        last_entry_id, *counters = await self._snapshot(keys=[_sale_key(epoch), EVENTS])
+        return Snapshot(Counters(*map(int, counters)) if counters else None, last_entry_id)
+
+    async def statuses_in(
+        self, epoch: uuid.UUID, reservation_ids: Sequence[uuid.UUID]
+    ) -> list[HoldStatus | None]:
+        """Like `statuses`, but None also for what only an earlier epoch knows."""
+        found: list[HoldStatus | None] = []
+        for start in range(0, len(reservation_ids), BATCH):
+            async with self._redis.pipeline(transaction=False) as pipe:
+                for reservation_id in reservation_ids[start : start + BATCH]:
+                    pipe.hmget(_reservation_key(reservation_id), ["status", "epoch"])
+                answers = await pipe.execute()
+            found += [
+                HoldStatus(status) if status and its_epoch == str(epoch) else None
+                for status, its_epoch in answers
+            ]
+        return found
+
+    async def run_id(self) -> str:
+        """Changes when Redis restarts."""
+        return str((await self._redis.info("server"))["run_id"])
+
     async def _now_ms(self) -> int:
         seconds, microseconds = await self._redis.time()
         return int(seconds) * 1000 + int(microseconds) // 1000
@@ -291,6 +328,19 @@ class EventStream:
     async def acknowledge(self, entry_ids: Sequence[str]) -> None:
         await self._redis.xack(EVENTS, GROUP, *entry_ids)
         await self._trim(keys=[EVENTS], args=[GROUP])
+
+    async def events_between(
+        self, epoch: uuid.UUID, after: str, until: str
+    ) -> AsyncIterator[dict[str, str]]:
+        """The events of one epoch after `after`, up to and including `until`, oldest first."""
+        while entry_order(after) < entry_order(until):
+            entries = await self._redis.xrange(EVENTS, f"({after}", until, count=BATCH)
+            for _, fields in entries:
+                if fields["epoch"] == str(epoch):
+                    yield fields
+            if len(entries) < BATCH:
+                return
+            after = entries[-1][0]
 
     async def waiting(self) -> int:
         """Entries that Postgres may not have yet. 0 = drained."""

@@ -92,6 +92,15 @@ class RedisLuaStrategy(InventoryStrategy):
         self._resumed_payments = 0
 
     @property
+    def stock(self) -> RedisStock:
+        """For the reconciler, which also has to see what the methods below do not tell."""
+        return self._stock
+
+    @property
+    def stream(self) -> EventStream:
+        return self._stream
+
+    @property
     def resumed_payments(self) -> int:
         return self._resumed_payments
 
