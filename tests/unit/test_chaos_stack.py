@@ -171,6 +171,19 @@ def test_compose_always_gets_the_project_and_nothing_from_env_files(
         assert {name: env[name] for name in PORTS} == {k: str(v) for k, v in PORTS.items()}
 
 
+@pytest.mark.parametrize("action", ["stop", "pause", "unpause", "logs"])
+def test_every_action_is_for_our_own_container_only(action: str) -> None:
+    docker = FakeDocker()
+    stack = ChaosStack(run=docker, is_free=lambda _: True)
+    getattr(stack, action)("redis")
+    assert docker.changes == [[action, "id-redis"]]
+    label = "com.docker.compose.project.working_dir"
+    docker.containers[0]["Config"]["Labels"][label] = "/somewhere/else"
+    with pytest.raises(Refused):
+        getattr(stack, action)("redis")
+    assert len(docker.changes) == 1
+
+
 def test_its_ports_are_not_those_of_the_dev_stack() -> None:
     text = (REPOSITORY / "docker-compose.yml").read_text()
     published = re.findall(r'- "127\.0\.0\.1:\$\{(\w+):-(\d+)\}:\d+"', text)

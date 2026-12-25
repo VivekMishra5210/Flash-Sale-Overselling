@@ -36,7 +36,7 @@ logger = structlog.stdlib.get_logger(__name__)
 
 # Between two statements of a transaction there is never anything slow: the provider is not called
 # there, and Redis gets 2 s. So this only ever ends the transactions of a frozen process.
-IDLE_IN_TRANSACTION_S = 10
+IDLE_IN_TRANSACTION_S = 5
 
 
 def create_app(
