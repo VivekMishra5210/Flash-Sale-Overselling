@@ -4,7 +4,7 @@ COMPOSE := docker compose --profile core
 # Runs of the concurrency suite in `make test-concurrency`.
 REPEAT ?= 20
 
-.PHONY: help up down logs migrate seed burst test test-concurrency lint fmt typecheck
+.PHONY: help up down logs migrate seed burst chaos test test-concurrency lint fmt typecheck
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -28,6 +28,10 @@ seed:  ## Create the demo tenant, product and LIVE sale (needs `make migrate`; s
 burst:  ## 2,000 simultaneous reserves on the demo sale; STRATEGY=atomic picks one (needs `make up migrate seed`)
 	$(if $(STRATEGY),INVENTORY_STRATEGY=$(STRATEGY) $(COMPOSE) up -d --build --wait)
 	uv run python -m benchmark.burst $(if $(STRATEGY),--expect-strategy $(STRATEGY)) $(ARGS)
+
+# A stack of its own (project flashguard-chaos, ports from 15432 up); the dev stack is not touched.
+chaos:  ## Break things during sales and check that all recovers; ARGS="C1 C1b --strategy redis_lua --repeat 3"
+	uv run python -m benchmark.chaos $(ARGS)
 
 test:  ## Run the test suite (needs `make up`: real Postgres + Redis)
 	uv run pytest

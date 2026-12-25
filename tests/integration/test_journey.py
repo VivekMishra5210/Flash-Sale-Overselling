@@ -203,7 +203,6 @@ async def run_journey(
     assert tally.server_errors == []
     assert stats["undelivered_webhooks"] == 0
     persisted = read_log(worker_log.with_name("persister.log"))
-    # With another strategy it may still find events that an earlier test left in this Redis.
     if strategy.in_redis:
         assert any(entry["event"] == "events_persisted" for entry in persisted)
     # The worker logs a failed tick, for example a deadlock, and carries on.
@@ -252,6 +251,7 @@ def violated(report: InvariantReport) -> set[str]:
 
 
 @pytest.mark.parametrize("strategy", ["pessimistic", "atomic", "optimistic", "redis_lua"])
+@pytest.mark.usefixtures("redis")  # emptied: the persister would find events of other tests
 async def test_every_invariant_holds_and_no_payment_is_lost(
     settings: Settings,
     sessionmaker: Sessions,
@@ -269,6 +269,7 @@ async def test_every_invariant_holds_and_no_payment_is_lost(
         assert journey.stats["redelivered_webhooks"] == 0
 
 
+@pytest.mark.usefixtures("redis")  # emptied: the persister would find events of other tests
 async def test_local_lock_loses_units_returned_by_the_expiry_worker(
     settings: Settings,
     sessionmaker: Sessions,

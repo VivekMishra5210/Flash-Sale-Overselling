@@ -27,6 +27,7 @@ from app.db.session import create_engine
 from app.services import reconcile
 from app.services.drift import Drift, compare_counters
 from app.services.reconcile import Outcome, reconcile_redis_sale
+from app.services.stream import persist_next
 from app.strategies.redis_lua import RedisLuaStrategy
 from app.strategies.redis_stock import RedisStock
 from tests.concurrency.helpers import Sessions, attempt, report_for
@@ -276,6 +277,56 @@ async def test_only_one_reconciler_works_on_a_sale(
     assert await reports(shop.sessions, sale_id) == [("STOCK_MISSING", "REPAIRED")]
 
 
+async def test_the_lock_goes_back_with_the_connection(
+    shop: Shop,  # noqa: F811
+    repair: Reconcile,
+) -> None:
+    """A pooled connection that kept it would shut out every other reconciler."""
+    sale_id = await shop.sale()
+    await shop.redis.flushdb()
+    assert await repair(sale_id) is Outcome.REPAIRED
+    async with shop.sessions() as session:
+        left = await session.scalar(
+            text(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = :ours "
+                "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            ),
+            {"ours": reconcile.RECONCILER_LOCK},
+        )
+    assert left == 0
+
+
+async def test_the_persister_stands_still_during_a_check_and_a_rebuild(
+    shop: Shop,  # noqa: F811
+    repair: Reconcile,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Otherwise the check could miss entries that were trimmed a moment ago, and events of the old
+    epoch could move the counters that the rebuild has just set."""
+    sale_id = await shop.sale(units=5)
+    await shop.hold(sale_id)  # one event is waiting
+    epoch = await epoch_of(shop.sessions, sale_id)
+    await shop.redis.hincrby(f"fg:{epoch}:sale", "available", 1)
+    applied: list[int] = []
+
+    def while_persisting(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
+
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            async with shop.sessions() as session:
+                applied.append(await persist_next(session, shop.strategy.stream, 100))
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, run)
+
+    while_persisting(RedisStock, "snapshot")
+    while_persisting(reconcile, "_promises_with_redis")
+    assert await repair(sale_id) is Outcome.REPAIRED
+    assert applied == [0, 0, 0, 0]  # two checks, the rebuild, the last check
+    await shop.run_workers(sale_id)
+    assert (await report_for(shop.sessions, sale_id)).ok
+
+
 @pytest.mark.parametrize("step", ["_write_plan", "restore", "resume"])
 async def test_a_replaced_reconciler_can_do_no_harm(
     shop: Shop,  # noqa: F811
@@ -307,7 +358,13 @@ async def test_a_replaced_reconciler_can_do_no_harm(
                     ),
                     {"ours": reconcile.RECONCILER_LOCK},
                 )
-            assert await repair(sale_id) in (Outcome.REPAIRED, Outcome.RESUMED)
+            outcome = Outcome.BUSY
+            for _ in range(200):  # Postgres ends the connection a moment later
+                outcome = await repair(sale_id)
+                if outcome is not Outcome.BUSY:
+                    break
+                await asyncio.sleep(0.02)
+            assert outcome in (Outcome.REPAIRED, Outcome.RESUMED)
             assert await attempt(shop.sessions, shop.strategy, sale_id, "b") == "RESERVED"
         return await real(*args, **kwargs)
 

@@ -103,6 +103,13 @@ class World:
             )
 
 
+@pytest.fixture(autouse=True)
+async def no_orders_of_other_tests(sessionmaker: Sessions) -> None:
+    """They become due a minute after they were made, in the middle of a test here."""
+    async with sessionmaker() as session, session.begin():
+        await session.execute(update(Order).values(review_reason="no_payment_found"))
+
+
 @pytest.fixture(params=["atomic", "redis_lua"])
 def world(
     request: pytest.FixtureRequest,

@@ -25,7 +25,7 @@ services:
       POSTGRES_PASSWORD: flashguard  # dev-only credentials
       POSTGRES_DB: flashguard
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -52,14 +52,14 @@ services:
     volumes:
       - redisdata:/data
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
       timeout: 3s
       retries: 30
 
-  api:
+  api: &api
     build: .
     profiles: [core]
     environment:
@@ -78,7 +78,7 @@ services:
       # Dev-only default. Set ADMIN_TOKEN= (empty) to run without the /admin routes.
       ADMIN_TOKEN: ${ADMIN_TOKEN-dev-admin-token}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -91,6 +91,13 @@ services:
       timeout: 5s
       retries: 12
       start_period: 5s
+
+  # A second API process, only in the stack of benchmark/chaos.py, which kills the first one.
+  api_b:
+    <<: *api
+    profiles: [chaos]
+    ports:
+      - "127.0.0.1:${API_B_PORT:-8002}:8000"
 
   # Workers: the same image with another command. They retry until the tables exist, so they can
   # start before `make migrate`. More than one of each is safe (docker compose --scale).
@@ -190,7 +197,7 @@ services:
       MOCK_DELAY_MS: ${MOCK_DELAY_MS:-0}
       MOCK_LOSE_RATE: ${MOCK_LOSE_RATE:-0}
     ports:
-      - "127.0.0.1:8001:8001"
+      - "127.0.0.1:${MOCK_PAYMENT_PORT:-8001}:8001"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]
       interval: 5s
