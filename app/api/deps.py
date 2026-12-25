@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.core.errors import AppError
 from app.core.security import hash_api_key, tokens_match
+from app.db.merchant import allow_all_merchants, limit_to
 from app.db.models import Tenant
 from app.services.payments.base import PaymentProvider
 from app.strategies.base import InventoryStrategy
@@ -43,9 +44,15 @@ ResourcesDep = Annotated[Resources, Depends(get_resources)]
 
 async def get_session(resources: ResourcesDep) -> AsyncIterator[AsyncSession]:
     """One session per request. It does not commit: services open explicit transactions
-    (`async with session.begin():`) so transaction boundaries stay visible in service code."""
+    (`async with session.begin():`) so transaction boundaries stay visible in service code.
+
+    It cannot touch merchants' tables yet. `get_tenant_id` and `require_admin` open it, and the
+    services for buyers and webhooks do it themselves, once they know whose sale it is."""
     async with resources.sessionmaker() as session:
         yield session
+
+
+SessionDep = Annotated[AsyncSession, Depends(get_session)]
 
 
 def get_redis(resources: ResourcesDep) -> Redis:
@@ -61,7 +68,9 @@ def get_payments(resources: ResourcesDep) -> PaymentProvider:
 
 
 def require_admin(
-    resources: ResourcesDep, x_admin_token: Annotated[str | None, Header()] = None
+    resources: ResourcesDep,
+    session: SessionDep,
+    x_admin_token: Annotated[str | None, Header()] = None,
 ) -> None:
     expected = resources.settings.admin_token
     if (
@@ -72,9 +81,9 @@ def require_admin(
         raise AppError(
             code="INVALID_ADMIN_TOKEN", status=401, title="Missing or invalid X-Admin-Token"
         )
+    allow_all_merchants(session)
 
 
-SessionDep = Annotated[AsyncSession, Depends(get_session)]
 RedisDep = Annotated[Redis, Depends(get_redis)]
 
 
@@ -90,6 +99,7 @@ async def get_tenant_id(
             )
     if tenant_id is None:
         raise AppError(code="INVALID_API_KEY", status=401, title="Missing or invalid X-API-Key")
+    limit_to(session, tenant_id)
     structlog.contextvars.bind_contextvars(tenant_id=str(tenant_id))
     return tenant_id
 

@@ -82,7 +82,13 @@ async def _run(name: str, jobs: Sequence[Job], connections: int, asks_provider: 
     strategy = create_strategy(settings, redis)
     payments = create_provider(settings, receives_webhooks=False) if asks_provider else None
     context = WorkerContext(
-        settings, create_sessionmaker(engine), strategy, stop, redis, engine, payments
+        settings,
+        create_sessionmaker(engine, every_merchant=True),
+        strategy,
+        stop,
+        redis,
+        engine,
+        payments,
     )
     logger.info("startup", strategy=settings.inventory_strategy)
     try:

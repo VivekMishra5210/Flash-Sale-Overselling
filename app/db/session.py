@@ -5,11 +5,14 @@ expired. With async there is no implicit lazy reload, so expired attributes woul
 """
 
 from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+
+from app.db.merchant import ALL_MERCHANTS, SCOPE, MerchantSession
 
 
 def create_engine(database_url: str, pool_size: int) -> AsyncEngine:
@@ -28,5 +31,24 @@ def create_health_engine(database_url: str) -> AsyncEngine:
     return create_async_engine(database_url, pool_size=1, max_overflow=0, pool_pre_ping=True)
 
 
-def create_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
-    return async_sessionmaker(engine, expire_on_commit=False)
+def create_sessionmaker(
+    engine: AsyncEngine, *, every_merchant: bool = False
+) -> async_sessionmaker[AsyncSession]:
+    """Its sessions refuse merchants' tables until they are given a merchant (app/db/merchant.py).
+    `every_merchant`: they see everything. For workers and tools, never for the API."""
+    return async_sessionmaker(
+        engine,
+        expire_on_commit=False,
+        sync_session_class=MerchantSession,
+        info={SCOPE: ALL_MERCHANTS} if every_merchant else {},
+    )
+
+
+def every_merchant_session(bind: AsyncEngine | AsyncConnection) -> AsyncSession:
+    """One session that sees everything, for the reconciler."""
+    return AsyncSession(
+        bind,
+        expire_on_commit=False,
+        sync_session_class=MerchantSession,
+        info={SCOPE: ALL_MERCHANTS},
+    )

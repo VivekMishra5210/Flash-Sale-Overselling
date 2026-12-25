@@ -129,7 +129,7 @@ def client_factory() -> ClientFactory:
 @pytest.fixture
 async def sessionmaker(settings: Settings) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     engine = create_engine(settings.database_url, pool_size=settings.db_pool_size)
-    yield create_sessionmaker(engine)
+    yield create_sessionmaker(engine, every_merchant=True)
     await engine.dispose()
 
 

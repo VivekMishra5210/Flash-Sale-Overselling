@@ -1,6 +1,6 @@
 # Phase 7 — Outbox relay, reconciliation, chaos (plan)
 
-Status: **complete 2026-12-25, waiting for the owner's review.** Approved the same day with all seven decisions. Branch `phase-7-reconcile-chaos`.
+Status: **complete, merged into `main` (PR #8), CI green (confirmed 2026-12-25).** All seven decisions were approved. Branch `phase-7-reconcile-chaos`.
 **The result is at the end.**
 Source: `docs/plan.md` §8.8, §8.9, §11 Phase 7, §12.3; ADR-0002, 0004, 0005; decisions D42, D50. Rules: `CLAUDE.md`. External facts were read in the
 official docs on 2026-12-25 and are linked where used.
@@ -362,7 +362,7 @@ Client and servers on one laptop, scratch Postgres in memory. Compare the pairs,
 | `268dfa0` | 76 - ask the provider about unpaid orders whose hold has ended, also during a rebuild, and flag them after 48 hours |
 | `19eac49` | 77 - add the reconciler and outbox_relay workers, POST /admin/reconcile, and their Compose services |
 | `72b1669` | 78 - add make chaos: eight faults against a stack of its own, with free ports and a guard |
-| the last one | 79 - record the chaos runs and measurements, finish ADR-0002, add ADR-0006 and the phase report |
+| `a6bbaa6` | 79 - record the chaos runs and measurements, finish ADR-0002, add ADR-0006 and the phase report |
 
 ## Try it
 ```

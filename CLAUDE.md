@@ -10,8 +10,8 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 7 (outbox relay, reconciliation, chaos), branch `phase-7-reconcile-chaos`: complete 2026-12-25, waiting for the
-  owner's review and push. Report: `docs/phases/phase-7.md`.
+- **Current phase:** Phase 8 (merchant separation, rate limits, waiting room, three containers), branch `phase-8-scale-waiting-room`: approved
+  2026-12-25, in progress. Plan: `docs/phases/phase-8.md`.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
@@ -19,8 +19,9 @@ run behind one interface so the same load test compares them. The owner builds i
   Phase 4 (Idempotency): merged into `main` (PR #5), CI green (confirmed 2026-12-23).
   Phase 5 (Orders + payments): merged into `main` (PR #6), CI green (confirmed 2026-12-24).
   Phase 6 (Redis + Lua strategy): merged into `main` (PR #7), CI green (confirmed 2026-12-25). Core tier complete.
-- **Still open from Phase 5:** the manual Razorpay test-mode run, by the owner (steps in `docs/phases/phase-5.md`). **Must be done before Phase 9** (D51).
-- **Next step:** the owner runs `make migrate`, reviews Phase 7 and pushes it. Then the plan for Phase 8, only after confirmation.
+  Phase 7 (Outbox relay, reconciliation, chaos): merged into `main` (PR #8), CI green (confirmed 2026-12-25).
+- **Still open from Phase 5:** the manual Razorpay test-mode run, by the owner (steps in `docs/phases/phase-5.md`, now with 7b). **Must be done before Phase 9** (D51).
+- **Next step:** finish Phase 8 (steps 81 to 89), then the owner reviews it.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -142,8 +143,10 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
     fixes `51a - …`. Stop before the manual Razorpay run.
   - **Exception, Phase 6 only, now over** (owner, 2026-12-24): the same rules on branch `phase-6-redis-lua`, messages `61 - …` to `69 - …`,
     fixes `61a - …`. If something differs from the plan, take the option that keeps every invariant safe and record it here and in an ADR.
-  - **Exception, Phase 7 only** (owner, 2026-12-25): the same rules on branch `phase-7-reconcile-chaos`, messages `71 - …` to `79 - …`,
+  - **Exception, Phase 7 only, now over** (owner, 2026-12-25): the same rules on branch `phase-7-reconcile-chaos`, messages `71 - …` to `79 - …`,
     fixes `71a - …`.
+  - **Exception, Phase 8 only** (owner, 2026-12-25): the same rules on branch `phase-8-scale-waiting-room`, messages `81 - …` to `89 - …`,
+    fixes `81a - …`.
 - Never write code for a phase that hasn't been approved, and never start the next phase without the owner's confirmation.
 - Never use SQLite, or fake/mock Postgres or Redis, in tests: always real Postgres + Redis. (Mocking the
   *payment provider* is expected: the `mock_payment` service and locally signed fake webhooks.)

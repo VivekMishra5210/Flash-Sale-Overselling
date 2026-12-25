@@ -513,7 +513,7 @@ async def run_all(args: argparse.Namespace) -> list[Result]:
     chosen = [s for s in SCENARIOS if not args.scenarios or s.id in args.scenarios]
     stack = ChaosStack()
     engine = create_engine(DATABASE_URL, pool_size=5)
-    sessions = create_sessionmaker(engine)
+    sessions = create_sessionmaker(engine, every_merchant=True)
     results = []
     migrated = False
     try:
