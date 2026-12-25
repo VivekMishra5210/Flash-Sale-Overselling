@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 import random
+import secrets
 import subprocess
 import sys
 import time
@@ -22,12 +23,12 @@ import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 from redis.asyncio import Redis
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import (
@@ -35,22 +36,20 @@ from app.db.models import (
     Order,
     OutboxEvent,
     Payment,
-    Product,
     Reservation,
-    Sale,
-    Tenant,
 )
 from app.db.redis import create_redis
 from app.db.session import create_engine, create_sessionmaker
-from app.services.ledger import create_inventory
 from app.services.outbox import STREAM
 from benchmark.chaos_stack import PORTS, REPOSITORY, ChaosStack
+from benchmark.sales import insert_sale
 
 DATABASE_URL = (
     f"postgresql+asyncpg://flashguard:flashguard@127.0.0.1:{PORTS['POSTGRES_PORT']}/flashguard"
 )
 REDIS_URL = f"redis://127.0.0.1:{PORTS['REDIS_PORT']}/0"
-APIS = [f"http://127.0.0.1:{PORTS[name]}" for name in ("API_PORT", "API_B_PORT")]
+APIS = [f"http://127.0.0.1:{PORTS[name]}" for name in ("API_PORT", "API_B_PORT", "API_C_PORT")]
+NGINX = f"http://127.0.0.1:{PORTS['NGINX_PORT']}"
 MOCK = f"http://127.0.0.1:{PORTS['MOCK_PAYMENT_PORT']}"
 ADMIN = {"X-Admin-Token": "dev-admin-token"}
 
@@ -69,6 +68,8 @@ BASE = {
     "RECONCILE_INTERVAL_MS": "5000",
     "PAYMENT_CHECK_AFTER_S": "3",
     "PAYMENT_CHECK_INTERVAL_MS": "1000",
+    "WAITING_ROOMS": "on",
+    "ADMISSION_SECRET": secrets.token_urlsafe(48),  # a new one for every run
 }
 
 
@@ -140,13 +141,13 @@ class Bench:
     # --- requests ---
 
     async def call(self, method: str, path: str, **kwargs: Any) -> httpx.Response | None:
-        """To the API that answered last; None if it does not answer. Then the other one is next."""
+        """To the API that answered last; None if it does not answer. Then the next one is asked."""
         chosen = self.current_api
         try:
             return await self.http.request(method, APIS[chosen] + path, **kwargs)
         except httpx.HTTPError:
             if self.current_api == chosen:
-                self.current_api = 1 - chosen
+                self.current_api = (chosen + 1) % len(APIS)
             return None
 
     async def admin(self, method: str, path: str) -> Any:
@@ -239,33 +240,7 @@ class Bench:
     # --- the database ---
 
     async def new_sale(self, units: int, hold_ttl_s: int) -> uuid.UUID:
-        sale_id, tenant_id, product_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-        now = datetime.now(UTC)
-        async with self.sessions() as session, session.begin():
-            await session.execute(
-                insert(Tenant).values(
-                    id=tenant_id, name="Chaos", api_key_hash=tenant_id.hex, rate_limit_per_sec=1000
-                )
-            )
-            await session.execute(
-                insert(Product).values(
-                    id=product_id, tenant_id=tenant_id, sku="C", name="Chaos", price_paise=1000
-                )
-            )
-            await session.execute(
-                insert(Sale).values(
-                    id=sale_id,
-                    tenant_id=tenant_id,
-                    product_id=product_id,
-                    total_units=units,
-                    per_customer_limit=1,
-                    hold_ttl_seconds=hold_ttl_s,
-                    status="LIVE",
-                    starts_at=now - timedelta(minutes=1),
-                    ends_at=now + timedelta(hours=6),
-                )
-            )
-            await create_inventory(session, sale_id=sale_id, tenant_id=tenant_id, units=units)
+        sale_id = await insert_sale(self.sessions, units=units, hold_ttl_s=hold_ttl_s)
         # Puts the stock into Redis, if that is where the strategy keeps it.
         await self.admin("POST", f"/admin/sales/{sale_id}/reset")
         return sale_id

@@ -124,6 +124,28 @@ class ChaosStack:
     def kill(self, service: str) -> None:
         self._docker("kill", self.container(service)["Id"])
 
+    def stop(self, service: str) -> None:
+        """Politely: SIGTERM first, as in an update."""
+        self._docker("stop", self.container(service)["Id"])
+
+    def pause(self, service: str) -> None:
+        """Frozen: it still accepts connections, and never answers."""
+        self._docker("pause", self.container(service)["Id"])
+
+    def unpause(self, service: str) -> None:
+        self._docker("unpause", self.container(service)["Id"])
+
+    def logs(self, service: str) -> str:
+        return self._docker("logs", self.container(service)["Id"])
+
+    def cpu_seconds(self, services: Sequence[str]) -> dict[str, float]:
+        """Used so far, by all processes of each container."""
+        used = {}
+        for service in services:
+            read = ("exec", self.container(service)["Id"], "cat", "/sys/fs/cgroup/cpu.stat")
+            used[service] = int(self._docker(*read).split()[1]) / 1e6
+        return used
+
     def start(self, service: str) -> None:
         self._docker("start", self.container(service)["Id"])
 
