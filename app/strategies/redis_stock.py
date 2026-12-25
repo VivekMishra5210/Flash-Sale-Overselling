@@ -186,18 +186,17 @@ class RedisStock:
         return ReserveAnswer(outcome, HoldStatus(answer[1]), _from_ms(answer[2]))
 
     async def end_hold(
-        self, reservation_id: uuid.UUID, status: HoldStatus
+        self, epoch: uuid.UUID, reservation_id: uuid.UUID, status: HoldStatus
     ) -> tuple[bool, HoldStatus | None]:
-        """(did this call end it, its status now). The status is None if Redis does not know it."""
-        # What names the other keys never changes, so reading it first is safe.
-        epoch, customer_id = await self._redis.hmget(
-            _reservation_key(reservation_id), ["epoch", "customer_id"]
-        )
-        if epoch is None or customer_id is None:
+        """(did this call end it, its status now). The status is None if this epoch does not know
+        the reservation or its sale: nobody can say how it ended."""
+        # A reservation's customer never changes, so reading it first is safe.
+        customer_id = await self._redis.hget(_reservation_key(reservation_id), "customer_id")
+        if customer_id is None:
             return False, None
         answer = await self._end_hold(
-            keys=_keys(uuid.UUID(epoch), reservation_id, customer_id),
-            args=[str(reservation_id), status.value],
+            keys=_keys(epoch, reservation_id, customer_id),
+            args=[str(reservation_id), status.value, str(epoch)],
         )
         return bool(answer[0]), HoldStatus(answer[1]) if len(answer) > 1 else None
 

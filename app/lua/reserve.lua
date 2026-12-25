@@ -4,13 +4,15 @@
 -- not roll back: every check comes before the first write.
 --
 -- Safe to repeat: a reservation id that is already known is returned as it is, and takes nothing.
+-- Known means known to this epoch: what an earlier one remembers was not carried over by the rebuild,
+-- so it holds no unit of this stock.
 -- KEYS: reservation, sale, holds, customers, customer_holds, events
 -- ARGV: epoch, reservation_id, customer_id, quantity, sell ('1': already paid, so sold at once)
 -- Returns {outcome, ...}:
 --   NEW | KNOWN, status, expires_at_ms
 --   MISSING (no such sale) | ENDED | SOLD_OUT | CUSTOMER_LIMIT
-local known = redis.call('HMGET', KEYS[1], 'status', 'expires_at_ms')
-if known[1] then
+local known = redis.call('HMGET', KEYS[1], 'status', 'expires_at_ms', 'epoch')
+if known[1] and known[3] == ARGV[1] then
   return {'KNOWN', known[1], known[2]}
 end
 

@@ -65,9 +65,14 @@ async def start_checkout(
         await strategy.persist_hold(session, reservation_id)
         hold = (
             await session.execute(
-                select(Reservation.sale_id, Reservation.tenant_id, Reservation.customer_id).where(
-                    Reservation.id == reservation_id
+                select(
+                    Reservation.sale_id,
+                    Reservation.tenant_id,
+                    Reservation.customer_id,
+                    Sale.stock_epoch,
                 )
+                .join(Sale, Sale.id == Reservation.sale_id)
+                .where(Reservation.id == reservation_id)
             )
         ).one_or_none()
     if hold is None or hold.customer_id != customer_id:
@@ -91,7 +96,9 @@ async def start_checkout(
         outcome = lease
     else:
         try:
-            outcome = await _checkout(session, strategy, provider, lease, reservation_id)
+            outcome = await _checkout(
+                session, strategy, provider, lease, reservation_id, hold.stock_epoch
+            )
         except Exception:
             # Nothing final was decided, so the same key may try again at once.
             await idempotency.abandon_lease(session, lease)
@@ -106,6 +113,7 @@ async def _checkout(
     provider: PaymentProvider,
     lease: idempotency.Lease,
     reservation_id: uuid.UUID,
+    stock_epoch: uuid.UUID | None,
 ) -> idempotency.Outcome:
     # Transaction 2: our order. It exists before the provider's, so a payment can always be traced.
     async with session.begin():
@@ -128,7 +136,9 @@ async def _checkout(
             session,
             lease,
             201,
-            lambda: _finish(session, strategy, provider, reservation_id, order, provider_order_id),
+            lambda: _finish(
+                session, strategy, provider, reservation_id, order, provider_order_id, stock_epoch
+            ),
         )
 
 
@@ -197,6 +207,7 @@ async def _finish(
     reservation_id: uuid.UUID,
     order: _OpenOrder | None,
     provider_order_id: str | None,
+    stock_epoch: uuid.UUID | None,
 ) -> CheckoutResponse:
     if order is not None:
         # Saved even if the hold has just ended: it is how a payment finds our order. The first one
@@ -219,6 +230,8 @@ async def _finish(
             ).where(Reservation.id == reservation_id)
         )
     ).one()
+    # The stock may have been rebuilt during the provider call: this answer is about the old one.
+    await strategy.require_open(session, hold.sale_id, stock_epoch)
     if order is None or not hold.live:
         raise _not_payable(hold.status)
     row = (

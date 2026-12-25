@@ -91,7 +91,7 @@ async def test_repeating_a_reservation_takes_nothing_more(redis: Redis, stock: R
     assert [answer.outcome for answer in answers].count(ReserveOutcome.NEW) == 1
     assert len({answer.expires_at for answer in answers}) == 1
     # Still known, with its first deadline, however it ended.
-    assert await stock.end_hold(reservation_id, HoldStatus.RELEASED) == (True, "RELEASED")
+    assert await stock.end_hold(epoch, reservation_id, HoldStatus.RELEASED) == (True, "RELEASED")
     late = await stock.reserve(epoch, reservation_id, "a", 2)
     assert (late.outcome, late.status) == (ReserveOutcome.KNOWN, HoldStatus.RELEASED)
     assert late.expires_at == answers[0].expires_at
@@ -102,10 +102,10 @@ async def test_repeating_a_reservation_takes_nothing_more(redis: Redis, stock: R
 async def test_customer_limit_counts_held_and_sold_units(stock: RedisStock) -> None:
     epoch = await open_sale(stock, limit=3)
     sold, released = await reserve(stock, epoch, "a", 1), await reserve(stock, epoch, "a", 2)
-    assert await stock.end_hold(sold, HoldStatus.SOLD) == (True, "SOLD")
+    assert await stock.end_hold(epoch, sold, HoldStatus.SOLD) == (True, "SOLD")
     refused = await stock.reserve(epoch, uuid.uuid4(), "a", 1)
     assert refused.outcome is ReserveOutcome.CUSTOMER_LIMIT
-    await stock.end_hold(released, HoldStatus.RELEASED)
+    await stock.end_hold(epoch, released, HoldStatus.RELEASED)
     refused = await stock.reserve(epoch, uuid.uuid4(), "a", 3)
     assert refused.outcome is ReserveOutcome.CUSTOMER_LIMIT  # the sold unit still counts
     await reserve(stock, epoch, "a", 2)
@@ -138,7 +138,7 @@ async def test_a_missing_sale_is_neither_sold_out_nor_refilled(
     assert await stock.sold_out(epoch) is None
     assert await stock.counters(epoch) is None
     assert await redis.dbsize() == 0
-    assert await stock.end_hold(uuid.uuid4(), HoldStatus.SOLD) == (False, None)
+    assert await stock.end_hold(epoch, uuid.uuid4(), HoldStatus.SOLD) == (False, None)
 
 
 async def test_a_hold_ends_once_whatever_comes_first(redis: Redis, stock: RedisStock) -> None:
@@ -147,7 +147,7 @@ async def test_a_hold_ends_once_whatever_comes_first(redis: Redis, stock: RedisS
         hold = await reserve(stock, epoch)
         results = await asyncio.gather(
             *(
-                stock.end_hold(hold, status)
+                stock.end_hold(epoch, hold, status)
                 for status in (HoldStatus.SOLD, HoldStatus.RELEASED, HoldStatus.SOLD)
             )
         )
@@ -164,15 +164,15 @@ async def test_payment_needs_a_live_hold_and_expiry_an_overdue_one(
 ) -> None:
     epoch = await open_sale(stock, units=1)
     live = await reserve(stock, epoch)
-    assert await stock.end_hold(live, HoldStatus.EXPIRED) == (False, "HELD")
+    assert await stock.end_hold(epoch, live, HoldStatus.EXPIRED) == (False, "HELD")
     assert await stock.due_holds(epoch, 10) == []
     await make_overdue(redis, epoch, live)
-    assert await stock.end_hold(live, HoldStatus.SOLD) == (False, "HELD")
-    assert await stock.end_hold(live, HoldStatus.RELEASED) == (False, "HELD")
+    assert await stock.end_hold(epoch, live, HoldStatus.SOLD) == (False, "HELD")
+    assert await stock.end_hold(epoch, live, HoldStatus.RELEASED) == (False, "HELD")
     assert await stock.due_holds(epoch, 10) == [live]
     assert await stock.customer_due_holds(epoch, "a") == [live]
     assert len(await stock.sales_with_due_holds()) == 1
-    assert await stock.end_hold(live, HoldStatus.EXPIRED) == (True, "EXPIRED")
+    assert await stock.end_hold(epoch, live, HoldStatus.EXPIRED) == (True, "EXPIRED")
     assert await stock.sales_with_due_holds() == []
     assert await stock.counters(epoch) == Counters(1, 0, 0)
     assert await stock.sold_out(epoch) is False
@@ -187,7 +187,7 @@ async def test_payment_and_expiry_around_the_deadline_have_one_winner(stock: Red
     async def keep_trying(hold: uuid.UUID, status: HoldStatus, delay_s: float) -> bool:
         await asyncio.sleep(delay_s)
         for _ in range(400):
-            changed, now = await stock.end_hold(hold, status)
+            changed, now = await stock.end_hold(epoch, hold, status)
             if now is not HoldStatus.HELD:
                 return changed
             await asyncio.sleep(0.001)
@@ -223,7 +223,7 @@ async def test_a_paid_late_reservation_is_sold_in_one_step(redis: Redis, stock: 
 async def test_finished_reservations_outlive_the_sale(redis: Redis, stock: RedisStock) -> None:
     epoch = await open_sale(stock, ends_in_s=1000)
     hold = await reserve(stock, epoch)
-    await stock.end_hold(hold, HoldStatus.RELEASED)
+    await stock.end_hold(epoch, hold, HoldStatus.RELEASED)
     keys = [key async for key in redis.scan_iter() if str(key) not in (EVENTS, "fg:epochs")]
     assert len(keys) == 2  # the sale and the reservation; the rest is empty and gone
     for key in keys:
@@ -239,7 +239,7 @@ async def test_a_full_redis_refuses_buyers_but_takes_payments(
     try:
         with pytest.raises(Exception, match="maxmemory"):
             await stock.reserve(epoch, uuid.uuid4(), "a", 1)
-        assert await stock.end_hold(hold, HoldStatus.SOLD) == (True, "SOLD")
+        assert await stock.end_hold(epoch, hold, HoldStatus.SOLD) == (True, "SOLD")
     finally:
         await redis.config_set("maxmemory", 0)
 

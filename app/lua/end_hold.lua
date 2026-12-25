@@ -5,11 +5,11 @@
 --
 -- allow-oom: a full Redis must still be able to take payments and give units back.
 -- KEYS: reservation, sale, holds, customers, customer_holds, events
--- ARGV: reservation_id, new status
--- Returns {changed (1 or 0), status now}; {0} if the reservation or its sale is not known.
+-- ARGV: reservation_id, new status, epoch
+-- Returns {changed (1 or 0), status now}; {0} if this epoch does not know the reservation or its sale.
 local hold = redis.call('HMGET', KEYS[1], 'status', 'expires_at_ms', 'quantity', 'customer_id',
   'epoch', 'sale_id', 'tenant_id')
-if not hold[1] then
+if not hold[1] or hold[5] ~= ARGV[3] then
   return {0}
 end
 if hold[1] ~= 'HELD' then

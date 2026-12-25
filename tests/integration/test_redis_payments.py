@@ -403,3 +403,28 @@ async def test_a_hold_that_ends_during_the_provider_call_is_not_offered_for_paym
                 idempotency_key="k",
             )
     assert refused.value.code == "HOLD_RELEASED"
+
+
+async def test_a_payment_is_not_refunded_because_redis_lost_the_hold(shop: Shop) -> None:
+    """`Redis does not know this hold` is not `the hold has ended`. The buyer paid in time; the
+    webhook comes after the end of the sale, and Redis has lost its data in between."""
+    sale_id = await shop.sale()
+    _, order = await shop.order(sale_id)
+    await shop.redis.flushdb()
+    await shop.end_sale(sale_id)
+    assert await send_webhook(shop.client, order) == 503
+    assert await order_state(shop.sessions, order) == OrderState(
+        "PENDING_PAYMENT", "HELD", [], [], []
+    )
+
+
+async def test_checkout_of_a_hold_that_only_its_key_remembers_is_a_503(shop: Shop) -> None:
+    """The buyer has a 201, but Redis lost the hold before the persister saw it."""
+    hold_id = await shop.hold(await shop.sale())
+    await shop.redis.flushdb()
+    answer = await shop.checkout(hold_id)
+    assert (answer.status_code, answer.json()["code"]) == (503, "STOCK_UNAVAILABLE")
+    released = await shop.client.delete(
+        f"/v1/reservations/{hold_id}", headers={"X-Customer-Id": "a"}
+    )
+    assert (released.status_code, released.json()["code"]) == (503, "STOCK_UNAVAILABLE")

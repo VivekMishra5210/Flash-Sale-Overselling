@@ -98,6 +98,8 @@ async def _create_in_redis(
         if sale.stock_epoch is None:
             logger.error("sale_not_in_redis")
             raise StockUnavailable
+        if sale.stock_paused_at is not None:
+            raise StockUnavailable
         sold_out = await strategy.is_sold_out(sale.stock_epoch)
     except StockUnavailable as unavailable:
         return _created(await _stored_or_raise(session, request, unavailable))
@@ -127,6 +129,9 @@ async def _create_in_redis(
         result = await strategy.reserve(session, command)
 
         async def answer() -> ReservationResponse:
+            # The unit came from this epoch's stock. If the stock was rebuilt since, the rebuild did
+            # not count us, and the unit may belong to somebody else.
+            await strategy.require_open(session, sale.id, sale.stock_epoch)
             return _answer(command, result)
 
         # Transaction 2: the stored answer, if the lease is still ours.
@@ -277,6 +282,9 @@ async def release_reservation(
     # Transaction: hold status + counters + ledger + sale status.
     async with strategy.guard(hold.sale_id), session.begin():
         if await strategy.release(session, reservation_id):
+            # With redis_lua: before we say "released", Postgres must know it too. Otherwise a
+            # rebuild after a loss of data would bring the hold back.
+            await strategy.persist_hold(session, reservation_id)
             return
         status = await session.scalar(
             select(Reservation.status).where(Reservation.id == reservation_id)
