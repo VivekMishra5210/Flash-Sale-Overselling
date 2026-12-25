@@ -10,16 +10,17 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 6 (Redis + Lua strategy): built on branch `phase-6-redis-lua` (steps 61–69), **not pushed or reviewed yet**.
-  Result, measurements and open points: `docs/phases/phase-6.md`.
+- **Current phase:** Phase 7 (outbox relay, reconciliation, chaos), branch `phase-7-reconcile-chaos`: complete 2026-12-25, waiting for the
+  owner's review and push. Report: `docs/phases/phase-7.md`.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
   Phase 3 (Reservation lifecycle + ledger): merged into `main` (PR #4), CI green (confirmed 2026-12-23).
   Phase 4 (Idempotency): merged into `main` (PR #5), CI green (confirmed 2026-12-23).
   Phase 5 (Orders + payments): merged into `main` (PR #6), CI green (confirmed 2026-12-24).
-- **Still open from Phase 5:** the manual Razorpay test-mode run, by the owner (steps in `docs/phases/phase-5.md`).
-- **Next step:** the owner reviews and pushes Phase 6. Phase 7 (reconciler, rebuilding Redis) needs an approved plan first.
+  Phase 6 (Redis + Lua strategy): merged into `main` (PR #7), CI green (confirmed 2026-12-25). Core tier complete.
+- **Still open from Phase 5:** the manual Razorpay test-mode run, by the owner (steps in `docs/phases/phase-5.md`). **Must be done before Phase 9** (D51).
+- **Next step:** the owner runs `make migrate`, reviews Phase 7 and pushes it. Then the plan for Phase 8, only after confirmation.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -39,8 +40,9 @@ Dev: WSL2 + Docker Desktop (WSL backend), repo inside the WSL filesystem. Uvicor
 | Lint / format / types (real) | `make lint` · `make fmt` · `make typecheck` |
 | Burst (real; needs `make up migrate seed`; resets the demo sale) | `make burst` · `make burst STRATEGY=redis_lua` (restarts api and workers with it) · `make burst ARGS="--requests 500"` |
 | Check a sale's invariants from Postgres, and from Redis if it owns the stock (real) | `uv run python -m benchmark.invariant [SALE_ID]` |
-| Benchmarks | `make bench` · `make bench-all` · `make report` (writes `docs/benchmarks.md`) |
-| Chaos | `make chaos` |
+| Benchmarks (Phase 9) | `make bench` · `make bench-all` · `make report` (writes `docs/benchmarks.md`) |
+| Chaos (real; own Compose project and ports, needs no `make up`) | `make chaos` · `make chaos ARGS="C1b --strategy redis_lua --repeat 3"` |
+| Look for drift now, and repair (real) | `POST /admin/reconcile?sale_id=…` with `X-Admin-Token` |
 
 ## 5. Architecture map
 Layering rule: **routes (thin) → services (business logic) → strategies / DB access.** No business logic in routes.
@@ -52,15 +54,15 @@ Every worker is a **separate process/container**, never a thread in the API.
 - `app/schemas/`: Pydantic request/response models
 - `app/api/`: deps, health, admin, `v1/` routes (products, sales, queue, reservations, orders, webhooks)
 - `app/strategies/`: `InventoryStrategy` protocol (`base.py`), one file per strategy, `factory.py` (`INVENTORY_STRATEGY` env)
-- `app/lua/`: `create.lua`, `reserve.lua`, `end_hold.lua` (sell, release, expire), `trim.lua`; `rate_limit.lua` in Phase 8.
+- `app/lua/`: `create.lua`, `reserve.lua`, `end_hold.lua` (sell, release, expire), `trim.lua`, `snapshot.lua`, `restore.lua`; `rate_limit.lua` in Phase 8.
   Called only through `app/strategies/redis_stock.py`
 - `app/services/`: sales, reservations (hold state machine), checkout, ledger, idempotency, waiting_room, rate_limit, outbox, `payments/`,
-  `stream.py` (applies the events of `redis_lua` to Postgres)
+  `stream.py` (applies the events of `redis_lua` to Postgres), `drift.py` (finds drift), `reconcile.py` (repairs it), `payments/polling.py` (asks the provider)
 - `app/observability/metrics.py`: Prometheus metrics
 - `workers/`: sale_scheduler, admitter, expiry_worker, stream_persister, outbox_relay, reconciler (+ `common.py` run loop)
 - `mock_payment/`: separate FastAPI service (port 8001) with latency/failure/duplicate/delayed-webhook knobs (`MOCK_*` env);
   imports nothing from `app/`
-- `benchmark/`: burst, locustfile, scenarios, run_all, invariant, chaos, report, `results/`
+- `benchmark/`: burst, locustfile, scenarios, run_all, invariant, chaos (`chaos_stack.py`: the only code that may touch its containers), report, `results/`
 - `tests/`: `unit/`, `concurrency/`, `integration/`
 - `migrations/`: Alembic · `infra/`: nginx, prometheus, grafana · `scripts/seed.py`
 - `docs/`: `plan.md`, `architecture.md`, `benchmarks.md` (generated), `decisions/` (ADRs)
@@ -83,9 +85,9 @@ Only `naive` and `local_lock` are *expected* to violate I1/I2 (that is their pur
 - `pessimistic`: `SELECT … FOR UPDATE`. Correct; latency grows with contention.
 - `atomic`: single conditional `UPDATE … WHERE available >= :q RETURNING`. Correct; strong baseline.
 - `optimistic`: `version` check + bounded retries with jitter. Correct; degrades under hot contention.
-- `redis_lua`: one Lua script checks sold-out flag + customer count, moves available→held, writes the reservation hash + holds sorted set, `XADD`s an event; Redis owns holds during the sale; `stream_persister` writes Postgres async. Correct as long as Redis
-  keeps its data; in our measurement slower than `atomic` when most buyers are refused,
-  faster when most succeed (`docs/phases/phase-6.md`). Postgres counters and ledger follow through the stream. Needs reconciliation (Phase 7).
+- `redis_lua`: one Lua script checks sold-out flag + customer count, moves available→held, writes the reservation hash + holds sorted set, `XADD`s an event; Redis owns holds during the sale; `stream_persister` writes Postgres async. If Redis
+  loses its data, the reconciler rebuilds the sale (ADR-0006); in our measurement slower than `atomic` when most buyers are refused,
+  faster when most succeed (`docs/phases/phase-6.md`). Postgres counters and ledger follow through the stream.
 
 The per-customer limit (I6) and the SOLD_OUT flip are done **inside the same atomic step** as the decrement (same DB tx or same Lua script).
 Every strategy implements `release()` and `expire_due()` (one shared version for Postgres: `app/strategies/postgres.py`; Redis has its own); `expiry_worker` only calls it.
@@ -98,9 +100,14 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 - Every inventory counter change happens in the same transaction as its ledger row (DB strategies).
 - Lock order everywhere: persister lock → idempotency key or webhook event → order → reservation → inventory → sale (ADR-0002 to 0005).
 - `redis_lua` (ADR-0002): Redis is always called before Postgres commits, and every script is safe to repeat. Only `stream_persister` moves the
-  counters and ledger of such a sale; only the webhook writes `CONFIRMED`. Save the reservation id before calling Redis.
+  counters and ledger of such a sale, and the reconciler while the sale is paused; only the webhook writes `CONFIRMED`. Save the reservation id before calling Redis.
 - `sales.stock_epoch` says who owns the stock: empty = Postgres. Every Postgres query that ends or takes holds must check it (`in_postgres()`).
-- Anything unclear about Redis stock is `503 STOCK_UNAVAILABLE`, never "sold out", and never a refill.
+- Anything unclear about Redis stock is `503 STOCK_UNAVAILABLE`, never "sold out". Only the reconciler rebuilds stock, in a new epoch, after subtracting every
+  promise (D53, ADR-0006).
+- Whatever saves a result of `redis_lua` (reserve, checkout, release, payment) calls `strategy.require_open()` in that same transaction: right epoch, not paused.
+- "Redis does not know this hold" never means "the hold has ended".
+- The ledger is only added to. A repair that cannot name the real event writes one `ADJUSTED` row.
+- The provider is never called with a transaction open. The outbox promises at least once and no order; consumers skip known `event_id`s.
 - A webhook is a claim: check it against our order before acting. Captured money ends on a `PAID` order or is marked
   `REFUND_REQUIRED` with an outbox event; never neither (ADR-0004).
 - A final "no" that must be replayed is a `Rejection`; any other `AppError` rolls back and is not stored (ADR-0003).
@@ -135,6 +142,8 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
     fixes `51a - …`. Stop before the manual Razorpay run.
   - **Exception, Phase 6 only, now over** (owner, 2026-12-24): the same rules on branch `phase-6-redis-lua`, messages `61 - …` to `69 - …`,
     fixes `61a - …`. If something differs from the plan, take the option that keeps every invariant safe and record it here and in an ADR.
+  - **Exception, Phase 7 only** (owner, 2026-12-25): the same rules on branch `phase-7-reconcile-chaos`, messages `71 - …` to `79 - …`,
+    fixes `71a - …`.
 - Never write code for a phase that hasn't been approved, and never start the next phase without the owner's confirmation.
 - Never use SQLite, or fake/mock Postgres or Redis, in tests: always real Postgres + Redis. (Mocking the
   *payment provider* is expected: the `mock_payment` service and locally signed fake webhooks.)
@@ -155,6 +164,7 @@ Written:
 - 0003: Idempotency: same transaction where possible, a lease where not (`0003-idempotency.md`)
 - 0004: Payments: webhooks as claims, late payments, refunds (`0004-late-payments.md`)
 - 0002: `redis_lua`: Redis owns the stock, Postgres follows; crashes, one persister, durability (`0002-redis-owns-the-stock.md`)
+- 0006: Finding and repairing drift, the epoch fence, asking the provider, the outbox (`0006-reconciliation-and-outbox.md`)
 
 Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D1 Idempotency keys scoped by (tenant_id, customer_id, key).
@@ -205,18 +215,42 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
   `409 ORDER_NOT_PAYABLE`. → ADR-0004
 - D39 (2026-12-23, by Claude) Webhook for an unknown provider order → `404` and an error log; for a payment without any order → `2xx`,
   ignored. → ADR-0004
-- D40 (2026-12-23, by Claude) Payment settings are checked where the provider is created (API start-up), not in `Settings`, so workers
+- D40 (2026-12-23, by Claude; changed by D54) Payment settings are checked where the provider is created (API start-up), not in `Settings`, so workers
   need no payment secrets.
 - D41 (2026-12-23) Razorpay blocks `ngrok.io` webhook URLs, so the manual run uses cloudflared or zrok (corrects D9).
 
-- D42 (2026-12-24) `appendfsync always` until Phase 7 can rebuild lost data; then choose with the measured numbers. → ADR-0002
+- D42 (2026-12-24; closed by D52) `appendfsync always` until Phase 7 can rebuild lost data; then choose with the measured numbers. → ADR-0002
 - D43 (2026-12-24) For `redis_lua` only, Postgres counters and ledger follow through the stream, not in the webhook's transaction. → ADR-0002
-- D44 (2026-12-24) The idempotency lease of `redis_lua` stays in Postgres (D2). It was measured; whether to keep it is an open question. → ADR-0002
+- D44 (2026-12-24) The idempotency lease of `redis_lua` stays in Postgres (D2). It was measured; confirmed by D50. → ADR-0002
 - D45 (2026-12-24, by Claude) `sales.stock_epoch` marks who owns a sale's stock and is part of every Redis key and event. → ADR-0002
 - D46 (2026-12-24, by Claude) `warm` also refuses a sale with an idempotency key in progress or with a stored `201`. → ADR-0002
 - D47 (2026-12-24, by Claude) For every strategy, an unpaid order is closed once its hold is `EXPIRED` or `RELEASED`, no longer by its deadline. → ADR-0004
 - D48 (2026-12-24, by Claude) A sale that is not open stores no idempotency key under `redis_lua`. → ADR-0003
 - D49 (2026-12-24, by Claude) Redis does not store the order id with a sold hold: a reservation has only one order, so "already sold" is enough. → ADR-0002
+
+- D50 (2026-12-25) The `redis_lua` idempotency lease stays in Postgres; to be revisited with the Phase 9 measurements. It also stays because
+  the rebuild of Redis depends on it: the stored `201` is the proof of a reservation that Redis and the stream may have lost. → ADR-0002
+- D51 (2026-12-25) The manual Razorpay run stays open and must be done before Phase 9.
+- D52 (2026-12-25) `appendfsync always` for good (closes D42); `everysec` stays available as a setting. → ADR-0002
+- D53 (2026-12-25) Only the reconciler may rebuild stock in Redis: paused sale, new epoch, every promise subtracted. It repairs by itself, but never
+  an oversold sale and never under `naive` or `local_lock`. → ADR-0006
+- D54 (2026-12-25) The reconciler gets the provider's API key (changes D40), not the webhook secret. Keys come only from `.env` and never reach a log.
+- D55 (2026-12-25) Drift is counted in `drift_reports`, the log and the admin answer; the Prometheus metric comes in Phase 9.
+
+- D56 (2026-12-25, by Claude) A rebuild asks the provider about the sale's open orders. A paid hold that is overdue counts as sold only while units are left;
+  otherwise its payment is a late one. → ADR-0006
+- D57 (2026-12-25, by Claude) A rebuild deletes every older stock of the sale in Redis, not only the last one: an earlier rebuild may have died half-way. → ADR-0006
+- D58 (2026-12-25, by Claude) `orders.review_reason` marks an order for a person after 48 h. It is still paid normally if the money arrives after all. → ADR-0006
+- D59 (2026-12-25, by Claude) Logged exceptions no longer contain local variables: these included both Razorpay secrets.
+- D60 (2026-12-25, by Claude) A sale is reconciled until 24 h (`IDEMPOTENCY_RETENTION_HOURS`) after its end.
+
+Phase 7 notes (small, reversible; no ADR):
+- Outcomes of a check: `OK`, `REPAIRED`, `REPORTED`, `DISMISSED` (false alarm), `RESUMED`, `UNFINISHED` (stays paused, next round), `BUSY`, `SKIPPED`, `UNAVAILABLE`.
+- The reconciler uses two Postgres connections; one holds the advisory lock of the sale and also does the writes.
+- The host ports in `docker-compose.yml` are variables, for the chaos stack. The defaults are unchanged. `api_b` exists only in the profile `chaos`.
+- An event that cannot be applied stops `stream_persister` (ADR-0002); the reconciler logs the growing backlog. Tests that start a real persister need an
+  empty Redis (fixture `redis`), or it finds the events of other tests.
+- Orders become due for a question 60 s after they were made: tests about polling must first put other tests' orders aside.
 
 Phase 6 notes (small, reversible; no ADR):
 - `make seed` alone gives a sale no stock in Redis: with `redis_lua`, reset it once (`make burst` does). Until then it answers `503`.
@@ -264,8 +298,7 @@ Phase 0 notes (small, reversible; no ADR):
 - Problem `type` = `urn:flashguard:problem:<CODE>`. Ruff excludes `*.md` (ruff 0.17 would reformat code blocks in docs).
 
 ## 12. Open questions
-- `redis_lua` needs up to three short Postgres transactions per reserve, two of them for the idempotency lease (D44). Keep D2, or move the key
-  into `reserve.lua`? Numbers in `docs/phases/phase-6.md`; the owner decides.
+- For Phase 9: does the `redis_lua` idempotency lease stay in Postgres (D50)? First numbers in `docs/phases/phase-6.md`.
 
 ## graphify
 

@@ -36,6 +36,8 @@ class FakeProvider(PaymentProvider):
     def __init__(self) -> None:
         self.receipts: list[uuid.UUID] = []
         self.failing = False
+        self.paid: dict[str, list[PaymentEvent]] = {}  # by provider order id
+        self.asked: list[str] = []
         self.during: Callable[[], Awaitable[object]] | None = None
 
     async def create_order(self, order_id: uuid.UUID, amount_paise: int, currency: str) -> str:
@@ -45,6 +47,14 @@ class FakeProvider(PaymentProvider):
         if self.failing:
             raise PaymentProviderError("down")
         return f"order_{order_id.hex}"  # same receipt, same order
+
+    async def captured_payments(self, provider_order_id: str) -> list[PaymentEvent]:
+        self.asked.append(provider_order_id)
+        if self.during is not None:
+            await self.during()
+        if self.failing:
+            raise PaymentProviderError("down")
+        return self.paid.get(provider_order_id, [])
 
     def parse_webhook(self, headers: Mapping[str, str], body: bytes) -> PaymentEvent | None:
         return MockProvider(httpx.AsyncClient(), 5, WEBHOOK_SECRET).parse_webhook(headers, body)

@@ -1,6 +1,6 @@
 # Phase 6 — Redis + Lua strategy (plan)
 
-Status: **built 2026-12-24 on `phase-6-redis-lua`; not pushed, waiting for the owner's review.** The result is at the end; where it differs from
+Status: **complete: merged into `main` (PR #7), CI green (confirmed 2026-12-25).** The result is at the end; where it differs from
 this plan, the result counts.
 Source: `docs/plan.md` §7, §8.2–8.5, §8.9, §11 Phase 6; decisions D2, D3, D7, D15, D16, D23. Rules: `CLAUDE.md`. Redis facts were read in
 its official docs on 2026-12-24 and are linked where used. Step 61 then tried them on a real Redis 7; all matched.
@@ -322,7 +322,7 @@ test setup (a Redis database number that does not exist), not the product. `61a`
 **Not tested:** a power cut, a full disk, several API containers behind nginx, Redis losing its data during a sale (it stops with `503`; the repair is Phase 7), and Razorpay.
 
 ## Commits
-On branch `phase-6-redis-lua`, not pushed.
+On branch `phase-6-redis-lua`, merged with PR #7.
 
 | Commit | Message |
 |---|---|
@@ -349,10 +349,10 @@ uv run pytest -s tests/integration/test_crashes.py     # prints a CRASHES line
 After `make seed` alone the demo sale has no stock in Redis and answers `503`; the burst resets it.
 
 ## Open
-- **Your decision:** keep the idempotency lease in Postgres (D44), or move the key into `reserve.lua`?
+- **Decided 2026-12-25 (D50):** the idempotency lease stays in Postgres; to be revisited with the Phase 9 measurements.
 - Phase 7: rebuild Redis after data loss; find payments whose webhook never comes again; then choose `appendfsync` for good.
 - If Redis loses a sale's keys between warming and start, the sale answers `503` until an admin reset.
-- The manual Razorpay run from Phase 5.
+- The manual Razorpay run from Phase 5. It must be done before Phase 9 (D51).
 
 ## Pull request
 Title: `Phase 6: redis_lua strategy`

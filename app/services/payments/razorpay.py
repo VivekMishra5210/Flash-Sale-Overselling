@@ -2,6 +2,7 @@
 
 - order creation, minimum 100 paise: https://razorpay.com/docs/api/orders/create/
 - `unique_receipt`, search by receipt: https://razorpay.com/docs/api/error-handling/
+- payments of an order: https://razorpay.com/docs/api/orders/fetch-payments/
 - signature header, event id header, retries: https://razorpay.com/docs/webhooks/
 - events and payloads: https://razorpay.com/docs/webhooks/payments/
 - the signature is a hex digest of the raw body: `verify_webhook_signature` in the official SDK,
@@ -13,23 +14,22 @@ Automated tests never call it: they replace the transport and sign webhooks loca
 import json
 import uuid
 from collections.abc import Mapping
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from app.core.security import hmac_sha256_hex, tokens_match
 from app.services.payments.base import (
-    Currency,
     EventId,
     EventKind,
     HttpProvider,
     InvalidSignature,
     InvalidWebhook,
-    Paise,
     PaymentEvent,
-    PaymentId,
     PaymentProviderError,
     ProviderOrder,
+    ProviderPayment,
     without_personal_data,
 )
 
@@ -43,15 +43,8 @@ class _Event(BaseModel):
     event: str
 
 
-class _Entity(BaseModel):
-    id: PaymentId
-    order_id: str | None  # null for payments made without an order
-    amount: Paise
-    currency: Currency
-
-
 class _Payment(BaseModel):
-    entity: _Entity
+    entity: ProviderPayment
 
 
 class _Payload(BaseModel):
@@ -126,7 +119,15 @@ class RazorpayProvider(HttpProvider):
                 return order.id
         return None
 
+    async def captured_payments(self, provider_order_id: str) -> list[PaymentEvent]:
+        path = f"/v1/orders/{quote(provider_order_id, safe='')}/payments"
+        answer = self._json(await self._send("GET", path, auth=self._auth))
+        items = answer.get("items") if isinstance(answer, dict) else None
+        return self._captured(items, provider_order_id)
+
     def parse_webhook(self, headers: Mapping[str, str], body: bytes) -> PaymentEvent | None:
+        if not self._webhook_secret:  # a worker's provider; anyone could sign with an empty secret
+            raise InvalidSignature
         expected = hmac_sha256_hex(self._webhook_secret, body)
         if not tokens_match(headers.get(SIGNATURE_HEADER, ""), expected):
             raise InvalidSignature

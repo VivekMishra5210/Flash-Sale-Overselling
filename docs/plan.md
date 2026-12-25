@@ -349,19 +349,24 @@ Per-tenant token bucket implemented as a Redis Lua script; `429 RATE_LIMITED` wi
 
 ### 8.8 Outbox
 State change and its event row are written in one transaction. `outbox_relay` polls unpublished rows
-(`FOR UPDATE SKIP LOCKED`), publishes (Redis Stream `events` and, in stretch, merchant webhooks with
+(`FOR UPDATE SKIP LOCKED`), publishes at least once (Redis Stream `fg:outbox`, bounded length, each copy with the same
+`event_id`, ADR-0006; and, in stretch, merchant webhooks with
 exponential backoff and a dead-letter state), then sets `published_at`.
 
 ### 8.9 Reconciliation (`reconciler`)
-For each active/recent sale, check `sales.status` against the Redis sold-out flag (`redis_lua`) and
-compute expected counters from Postgres (`reservations` by status) and
-from ledger replay; compare with the `inventory` row and Redis keys. On drift: log, emit metric
-`inventory_drift_total`, and repair (Postgres is the source of truth; for `redis_lua`, rebuild Redis
-from Postgres + unprocessed stream entries). Exposed via `POST /admin/reconcile`.
+Changed in Phase 7 (ADR-0006). For each active/recent sale:
+- Postgres strategies: compare the `inventory` row with the `reservations` by status and with the ledger
+  replay. The reservations win. `naive`, `local_lock` and oversold sales are only reported.
+- `redis_lua`: the Postgres counters plus the stream entries not yet applied must equal the Redis counters
+  exactly; every reservation is compared too. On drift the sale is paused, checked again, and rebuilt in
+  Redis under a new epoch.
 
-Known trade-off (document in ADR-0002): with Redis AOF `appendfsync everysec`, a Redis crash can lose
-up to ~1s of acknowledged reservations. Measure and document this honestly; offer `appendfsync always`
-as a configurable correctness-over-speed option.
+No store is right about everything: what any of them says is **sold** stays sold, and `available` is always the
+total minus held and sold. Unpaid orders whose hold has ended are asked about at the payment provider. Every finding is
+logged and kept in `drift_reports`; the metric `inventory_drift_total` comes in Phase 9. Exposed via `POST /admin/reconcile`.
+
+With Redis AOF `appendfsync everysec`, a Redis crash can lose up to ~1s of acknowledged reservations. `always` is the
+default (D52); `everysec` stays a setting. The measurements are in ADR-0002.
 
 ---
 
@@ -621,10 +626,13 @@ from them. **Never fabricate, estimate, or hand-edit benchmark numbers.**
 | ID | Fault |
 |---|---|
 | C1 | Kill Redis mid-sale, restart after 5s |
+| C1b | Kill Redis and delete its data |
 | C2 | Kill `stream_persister` mid-sale, restart after 10s |
 | C3 | Kill one API replica mid-sale |
 | C4 | Payment provider: 30% failures + 20% duplicate webhooks + delayed webhooks past hold expiry |
 | C5 | Kill `expiry_worker` while holds are expiring |
+| C6 | Payment provider never delivers some webhooks |
+| C7 | Kill `outbox_relay` while it publishes |
 
 Each ends with reconciliation + invariant check; record drift found and repaired.
 

@@ -109,6 +109,12 @@ class InventoryStrategy(Protocol):
         return False
 
     @property
+    def loses_updates(self) -> bool:
+        """Built to show a bug. The reconciler reports what it breaks and repairs nothing, because a
+        repair would hide the evidence."""
+        return False
+
+    @property
     def resumed_payments(self) -> int | None:
         """Payments finished by a repeated webhook, after Redis had sold the units but Postgres did
         not commit. Since the process started; None if that cannot happen."""
@@ -130,6 +136,14 @@ class InventoryStrategy(Protocol):
     async def is_sold_out(self, stock_epoch: uuid.UUID) -> bool:
         """`in_redis` only; the others go by `sales.status`."""
         return False
+
+    async def require_open(
+        self, session: AsyncSession, sale_id: uuid.UUID, stock_epoch: uuid.UUID | None
+    ) -> None:
+        """Inside the transaction that saves a result: raises StockUnavailable unless the sale still
+        has the stock the caller worked with, and keeps it so until the commit (ADR-0006).
+        Nothing to check for stock in Postgres: that is part of the same transaction."""
+        return None
 
     def guard(self, sale_id: uuid.UUID) -> AbstractAsyncContextManager[None]:
         """Entered by the service before the transaction and left after its commit or rollback."""
@@ -164,7 +178,7 @@ class InventoryStrategy(Protocol):
 
     async def persist_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> None:
         """Make sure Postgres has the reservation's row, with its current status. Only `in_redis`
-        strategies can be ahead of Postgres."""
+        strategies can be ahead of Postgres. Raises StockUnavailable if Redis lost the hold."""
         return None
 
     async def sold_in_redis(self, reservation_ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:

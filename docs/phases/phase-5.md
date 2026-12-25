@@ -284,6 +284,16 @@ correct, because a buyer only ever gets the saved one, but the ADR would need a 
 | C. Late payment | Reserve and pay, then wait until the "held until" time has passed (5 minutes) and the page says `FAILED`. Then pay | `PAID`, with a **different** reservation id |
 | D. Repeat | Dashboard: resend the captured event of test A ([docs](https://razorpay.com/docs/webhooks/replay-events/)) | Nothing changes. The api log says `webhook_repeated`, or `webhook_applied` with `already_handled` |
 
+**7b. A webhook that never comes (added in Phase 7).** Stop cloudflared (Ctrl+C). Open the dev page on `localhost` again and pay as in test A. The order stays
+`PENDING_PAYMENT`, because nobody tells us. Once the hold has ended (5 minutes), the reconciler asks Razorpay:
+```
+docker compose logs -f reconciler
+curl -s -u "$RAZORPAY_KEY_ID:$RAZORPAY_KEY_SECRET" https://api.razorpay.com/v1/orders/<provider order id>/payments
+```
+Expected: the log says `payment_found_by_asking` a few seconds after the end of the hold, and the page says `PAID`, with a **different** reservation id. The answer of the second command must have
+`"entity": "collection"` and `items` with `id`, `order_id`, `amount`, `currency` and `"status": "captured"`: the format we built against, from Razorpay's
+[docs](https://razorpay.com/docs/api/orders/fetch-payments/). **If it looks different, tell me.**
+
 **8. Check.**
 ```
 uv run python -m benchmark.invariant <sale id>

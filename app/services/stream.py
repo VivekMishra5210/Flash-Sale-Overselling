@@ -7,6 +7,9 @@ Two things make it exact:
   a unit before the release that made it free, and `available` would go below zero.
 - Once. The ledger takes each event of a reservation once, and the counters move only by the ledger
   rows that were really inserted. So reading an entry again is harmless.
+
+The same transaction notes the last entry applied, per epoch. So the reconciler knows exactly which
+events Postgres still lacks (services/drift.py).
 """
 
 import uuid
@@ -18,7 +21,14 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Inventory, InventoryLedger, LedgerEvent, Sale, SaleStatus
+from app.db.models import (
+    Inventory,
+    InventoryLedger,
+    LedgerEvent,
+    Sale,
+    SaleStatus,
+    StreamPosition,
+)
 from app.strategies.queries import change_sale_status, upsert_reservations
 from app.strategies.redis_lua import row_for
 from app.strategies.redis_stock import EventStream, Hold, HoldStatus
@@ -29,7 +39,7 @@ logger = structlog.stdlib.get_logger(__name__)
 PERSISTER_LOCK = 0x464C4153  # "FLAS"
 
 # (available, held, sold) per unit
-_MOVES = {
+MOVES = {
     LedgerEvent.RESERVED: (-1, 1, 0),
     LedgerEvent.RELEASED: (1, -1, 0),
     LedgerEvent.EXPIRED: (1, -1, 0),
@@ -53,26 +63,27 @@ async def persist_next(session: AsyncSession, stream: EventStream, limit: int) -
             return 0
         entries = await stream.read(limit)
         if entries:
-            await _apply(session, [fields for _, fields in entries])
+            await _apply(session, entries)
     # Only after the commit. If we die before this, the entries are read again and change nothing.
     if entries:
         await stream.acknowledge([entry_id for entry_id, _ in entries])
     return len(entries)
 
 
-async def _apply(session: AsyncSession, events: Sequence[dict[str, str]]) -> None:
+async def _apply(session: AsyncSession, entries: Sequence[tuple[str, dict[str, str]]]) -> None:
     epochs = {
         sale_id: epoch
         for sale_id, epoch in await session.execute(
             select(Sale.id, Sale.stock_epoch).where(
-                Sale.id.in_({uuid.UUID(event["sale_id"]) for event in events})
+                Sale.id.in_({uuid.UUID(event["sale_id"]) for _, event in entries})
             )
         )
     }
     rows = {}
     ledger = []
+    positions = {}
     ignored = 0
-    for event in events:
+    for entry_id, event in entries:
         kind = LedgerEvent(event["type"])
         status = HoldStatus.HELD if kind is LedgerEvent.RESERVED else HoldStatus(kind)
         hold = Hold.parse(event["reservation_id"], event, status)
@@ -80,7 +91,8 @@ async def _apply(session: AsyncSession, events: Sequence[dict[str, str]]) -> Non
             ignored += 1
             continue
         rows[hold.id] = row_for(hold)  # the last event of a reservation in this batch counts
-        available, held, sold = _MOVES[kind]
+        positions[hold.epoch] = (hold.sale_id, entry_id)  # in stream order, so the last one stays
+        available, held, sold = MOVES[kind]
         ledger.append(
             {
                 "tenant_id": hold.tenant_id,
@@ -97,6 +109,18 @@ async def _apply(session: AsyncSession, events: Sequence[dict[str, str]]) -> Non
     if not ledger:
         return
 
+    position = insert(StreamPosition).values(
+        [
+            {"epoch": epoch, "sale_id": sale_id, "last_entry_id": entry_id}
+            for epoch, (sale_id, entry_id) in positions.items()
+        ]
+    )
+    await session.execute(
+        position.on_conflict_do_update(
+            index_elements=[StreamPosition.epoch],
+            set_={"last_entry_id": position.excluded.last_entry_id},
+        )
+    )
     # Lock order, as everywhere: reservation -> inventory -> sale.
     await upsert_reservations(session, list(rows.values()))
     new = await session.execute(

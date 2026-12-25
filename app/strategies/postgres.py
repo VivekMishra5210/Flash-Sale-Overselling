@@ -207,5 +207,7 @@ class UnsafeCountersStrategy(PostgresStrategy):
     """For strategies whose lost updates leave `held` lower than the holds that exist. Without the
     clamp CHECK (held >= 0) would reject their expiry forever, hiding the damage behind errors."""
 
+    loses_updates = True
+
     def _held_after_removing(self, units: int) -> ColumnElement[int]:
         return func.greatest(Inventory.held - units, 0)

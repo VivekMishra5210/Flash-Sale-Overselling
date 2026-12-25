@@ -4,9 +4,17 @@ from app.db.models.base import Base
 from app.db.models.idempotency import IdempotencyKey, IdempotencyStatus
 from app.db.models.inventory import Inventory
 from app.db.models.ledger import InventoryLedger, LedgerEvent
-from app.db.models.order import Order, OrderStatus, Payment, PaymentStatus, ProcessedWebhook
+from app.db.models.order import (
+    Order,
+    OrderStatus,
+    Payment,
+    PaymentStatus,
+    ProcessedWebhook,
+    ReviewReason,
+)
 from app.db.models.outbox import OutboxEvent
 from app.db.models.product import Product
+from app.db.models.reconcile import DriftAction, DriftKind, DriftReport, StreamPosition
 from app.db.models.reservation import (
     Reservation,
     ReservationStatus,
@@ -19,6 +27,9 @@ from app.db.models.tenant import Tenant
 
 __all__ = [
     "Base",
+    "DriftAction",
+    "DriftKind",
+    "DriftReport",
     "IdempotencyKey",
     "IdempotencyStatus",
     "Inventory",
@@ -33,8 +44,10 @@ __all__ = [
     "Product",
     "Reservation",
     "ReservationStatus",
+    "ReviewReason",
     "Sale",
     "SaleStatus",
+    "StreamPosition",
     "Tenant",
     "counts_towards_limit",
     "hold_is_live",

@@ -14,6 +14,7 @@ import time
 import uuid
 
 import structlog
+import structlog.tracebacks
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -43,7 +44,13 @@ def configure_logging(level: str, json_logs: bool) -> None:
     ]
     renderer: structlog.types.Processor
     if json_logs:
-        shared.append(structlog.processors.dict_tracebacks)
+        # Without the local variables of each frame, which structlog adds by default: they can hold
+        # provider secrets and buyers' data.
+        shared.append(
+            structlog.processors.ExceptionRenderer(
+                structlog.tracebacks.ExceptionDictTransformer(show_locals=False)
+            )
+        )
         renderer = structlog.processors.JSONRenderer()
     else:
         renderer = structlog.dev.ConsoleRenderer()

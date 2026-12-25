@@ -24,6 +24,7 @@ from app.db.models import (
     ReservationStatus,
     Sale,
     SaleStatus,
+    StreamPosition,
     hold_is_live,
     hold_is_overdue,
 )
@@ -252,6 +253,7 @@ async def reset_sale(
             select(Reservation.id).where(Reservation.sale_id == sale_id).with_for_update()
         )
         await session.execute(delete(InventoryLedger).where(InventoryLedger.sale_id == sale_id))
+        await session.execute(delete(StreamPosition).where(StreamPosition.sale_id == sale_id))
         await session.execute(delete(Reservation).where(Reservation.sale_id == sale_id))
         await session.execute(
             update(Inventory)
@@ -263,6 +265,7 @@ async def reset_sale(
         )
         sale.status = SaleStatus.LIVE
         sale.stock_epoch = None
+        sale.stock_paused_at = None
         await session.flush()
         await strategy.warm(session, sale_id)
     if old_epoch is not None:

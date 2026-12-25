@@ -207,3 +207,80 @@ async def test_settings_build_the_provider_and_hide_the_secrets() -> None:
 def test_unsafe_settings_stop_the_app(change: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match=r"RAZORPAY|live"):
         create_provider(razorpay_settings(**change))
+
+
+def payments(*items: dict[str, Any]) -> dict[str, Any]:
+    """As in https://razorpay.com/docs/api/orders/fetch-payments/, shortened."""
+    entity = {
+        "id": "pay_N8FUmetkCE2hZP",
+        "entity": "payment",
+        "amount": 100,
+        "currency": "INR",
+        "status": "captured",
+        "order_id": "order_N8FRN5zTm5S3wx",
+        "method": "upi",
+        "amount_refunded": 0,
+        "refund_status": None,
+        "captured": True,
+        "email": "buyer@example.com",
+        "contact": "+910000000000",
+        "vpa": "buyer@bank",
+        "created_at": 1701688684,
+    }
+    return {
+        "entity": "collection",
+        "count": len(items),
+        "items": [entity | item for item in items],
+    }
+
+
+async def test_payments_of_an_order_are_read_as_documented() -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert str(request.url) == f"{API_URL}/v1/orders/order_N8FRN5zTm5S3wx/payments"
+        login = base64.b64encode(b"rzp_test_id:key-secret").decode()
+        assert request.headers["Authorization"] == f"Basic {login}"
+        others = [
+            {"id": f"pay_{status}", "status": status, "captured": False}
+            for status in ("created", "authorized", "failed", "refunded")
+        ]
+        return httpx.Response(200, json=payments(*others, {}))
+
+    [event] = await provider(answer).captured_payments("order_N8FRN5zTm5S3wx")
+    assert (event.event_id, event.kind) == ("asked:pay_N8FUmetkCE2hZP", EventKind.CAPTURED)
+    assert (event.payment_id, event.provider_order_id) == (
+        "pay_N8FUmetkCE2hZP",
+        "order_N8FRN5zTm5S3wx",
+    )
+    assert (event.amount_paise, event.currency) == (100, "INR")
+    assert "buyer" not in json.dumps(event.payload)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(404, json={}),
+        httpx.Response(500),
+        httpx.Response(200, content=b"<html>"),
+        httpx.Response(200, json=[]),
+        httpx.Response(200, json={"entity": "collection"}),
+        httpx.Response(200, json=payments({"order_id": "order_of_somebody_else"})),
+        httpx.Response(200, json=payments({"amount": 1.5})),
+    ],
+)
+async def test_an_answer_that_cannot_be_trusted_is_no_answer(response: httpx.Response) -> None:
+    with pytest.raises(PaymentProviderError):
+        await provider(lambda _: response).captured_payments("order_N8FRN5zTm5S3wx")
+
+
+async def test_the_reconcilers_provider_has_no_webhook_secret_and_accepts_no_webhook() -> None:
+    settings = razorpay_settings(razorpay_webhook_secret=SecretStr(""))
+    chosen = create_provider(settings, receives_webhooks=False)
+    body = webhook()
+    forged = {
+        "X-Razorpay-Signature": hmac.new(b"", body, hashlib.sha256).hexdigest(),
+        "x-razorpay-event-id": "evt",
+    }
+    with pytest.raises(InvalidSignature):
+        chosen.parse_webhook(forged, body)
+    await chosen.aclose()

@@ -84,11 +84,21 @@ class RedisLuaStrategy(InventoryStrategy):
     ) -> None:
         self._redis = redis
         keep = key_retention + RETENTION_MARGIN
+        self._keep = keep
         self._stock = RedisStock(redis, keep_after_end_s=int(keep.total_seconds()))
         self._stream = EventStream(redis)
         self._require_persistence = require_persistence
         self._settings_checked = False
         self._resumed_payments = 0
+
+    @property
+    def stock(self) -> RedisStock:
+        """For the reconciler, which also has to see what the methods below do not tell."""
+        return self._stock
+
+    @property
+    def stream(self) -> EventStream:
+        return self._stream
 
     @property
     def resumed_payments(self) -> int:
@@ -98,11 +108,11 @@ class RedisLuaStrategy(InventoryStrategy):
         """Refuses to start on a Redis that could lose stock. One that does not answer is checked
         before its first use instead; until then every request gets STOCK_UNAVAILABLE."""
         try:
-            await self._check_settings()
+            await self.check_settings()
         except RedisError as exc:
             logger.warning("redis_not_checked", error=repr(exc))
 
-    async def _check_settings(self) -> None:
+    async def check_settings(self) -> None:
         if not self._settings_checked:
             await check_settings(self._redis, require_persistence=self._require_persistence)
             self._settings_checked = True
@@ -111,11 +121,55 @@ class RedisLuaStrategy(InventoryStrategy):
     async def _in_redis(self) -> AsyncIterator[RedisStock]:
         """Whatever goes wrong, the answer is "not now", never "sold out"."""
         try:
-            await self._check_settings()
+            await self.check_settings()
             yield self._stock
         except (RedisError, UnsafeRedisSettings) as exc:
             logger.error("redis_failed", error=repr(exc))
             raise StockUnavailable from exc
+
+    async def require_open(
+        self, session: AsyncSession, sale_id: uuid.UUID, stock_epoch: uuid.UUID | None
+    ) -> None:
+        """FOR KEY SHARE: buyers do not block each other, the persister or the scheduler. Only the
+        FOR UPDATE with which the reconciler begins a pause conflicts, so it waits for us, and
+        whoever comes after it sees the pause."""
+        sale = (
+            await session.execute(
+                select(Sale.stock_epoch, Sale.stock_paused_at)
+                .where(Sale.id == sale_id)
+                .with_for_update(read=True, key_share=True)
+            )
+        ).one_or_none()
+        if (
+            sale is None
+            or stock_epoch is None
+            or sale.stock_epoch != stock_epoch
+            or sale.stock_paused_at is not None
+        ):
+            logger.warning("stock_paused_or_replaced", sale_id=str(sale_id))
+            raise StockUnavailable
+
+    async def _open_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> Hold:
+        """The hold, with its sale kept open until the caller's commit. A hold that Redis does not
+        know has not ended: Redis lost it, and nothing may be decided until it is rebuilt."""
+        async with self._in_redis() as stock:
+            hold = await stock.find(reservation_id)
+        if hold is None:
+            logger.error("hold_missing_in_redis", reservation_id=str(reservation_id))
+            raise StockUnavailable
+        await self.require_open(session, hold.sale_id, hold.epoch)
+        return hold
+
+    async def _end_open_hold(
+        self, session: AsyncSession, reservation_id: uuid.UUID, status: HoldStatus
+    ) -> tuple[bool, HoldStatus]:
+        hold = await self._open_hold(session, reservation_id)
+        async with self._in_redis() as stock:
+            changed, now = await stock.end_hold(hold.epoch, reservation_id, status)
+        if now is None:
+            logger.error("stock_missing_in_redis", sale_id=str(hold.sale_id))
+            raise StockUnavailable
+        return changed, now
 
     async def warm(self, session: AsyncSession, sale_id: uuid.UUID) -> None:
         async with self._in_redis() as stock:
@@ -187,7 +241,7 @@ class RedisLuaStrategy(InventoryStrategy):
                 if not overdue:
                     break
                 for reservation_id in overdue:
-                    await stock.end_hold(reservation_id, HoldStatus.EXPIRED)
+                    await stock.end_hold(command.stock_epoch, reservation_id, HoldStatus.EXPIRED)
         match answer.outcome:
             case ReserveOutcome.NEW | ReserveOutcome.KNOWN:
                 if sell and answer.status is not HoldStatus.SOLD:
@@ -217,8 +271,7 @@ class RedisLuaStrategy(InventoryStrategy):
     async def commit_sale(self, session: AsyncSession, reservation_id: uuid.UUID) -> bool:
         """Also True if Redis sold this hold before: a reservation has one order, so that was an
         earlier delivery of the same order's payment whose transaction did not commit."""
-        async with self._in_redis() as stock:
-            changed, status = await stock.end_hold(reservation_id, HoldStatus.SOLD)
+        changed, status = await self._end_open_hold(session, reservation_id, HoldStatus.SOLD)
         if status is not HoldStatus.SOLD:
             return False
         if not changed:
@@ -245,24 +298,27 @@ class RedisLuaStrategy(InventoryStrategy):
             raise StockUnavailable
 
     async def release(self, session: AsyncSession, reservation_id: uuid.UUID) -> bool:
-        return await self._end(reservation_id, HoldStatus.RELEASED)
+        changed, _ = await self._end_open_hold(session, reservation_id, HoldStatus.RELEASED)
+        return changed
 
     async def expire_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> bool:
-        return await self._end(reservation_id, HoldStatus.EXPIRED)
-
-    async def _end(self, reservation_id: uuid.UUID, status: HoldStatus) -> bool:
-        async with self._in_redis() as stock:
-            changed, _ = await stock.end_hold(reservation_id, status)
+        changed, _ = await self._end_open_hold(session, reservation_id, HoldStatus.EXPIRED)
         return changed
 
     async def persist_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> None:
         async with self._in_redis() as stock:
             hold = await stock.find(reservation_id)
-        if hold is None:
-            return
-        epoch = await session.scalar(select(Sale.stock_epoch).where(Sale.id == hold.sale_id))
-        if epoch == hold.epoch:  # otherwise the hold is from before a reset
-            await upsert_reservations(session, [row_for(hold)])
+        if hold is not None:
+            epoch = await session.scalar(select(Sale.stock_epoch).where(Sale.id == hold.sale_id))
+            if epoch == hold.epoch:
+                await self.require_open(session, hold.sale_id, hold.epoch)
+                await upsert_reservations(session, [row_for(hold)])
+                return
+        # Redis does not have it, or only from an earlier epoch: made up, from before a reset, or
+        # lost. A lost one still has a trace here, and its buyer must not be told "404".
+        if await _has_proof(session, reservation_id, self._keep):
+            logger.error("hold_missing_in_redis", reservation_id=str(reservation_id))
+            raise StockUnavailable
 
     async def sold_in_redis(self, reservation_ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
         if not reservation_ids:
@@ -286,7 +342,7 @@ class RedisLuaStrategy(InventoryStrategy):
         async with self._in_redis() as stock:
             due = await stock.due_holds(epoch, limit)
             ended = await asyncio.gather(
-                *(stock.end_hold(reservation_id, HoldStatus.EXPIRED) for reservation_id in due)
+                *(stock.end_hold(epoch, hold_id, HoldStatus.EXPIRED) for hold_id in due)
             )
         return sum(changed for changed, _ in ended)
 
@@ -300,6 +356,27 @@ class RedisLuaStrategy(InventoryStrategy):
         if counters is None:
             raise StockUnavailable
         return RedisState(counters.available, counters.held, counters.sold, waiting)
+
+
+async def _has_proof(session: AsyncSession, reservation_id: uuid.UUID, keep: timedelta) -> bool:
+    """Whether Postgres remembers a reservation of a sale whose stock Redis owns: by its row, or by
+    the 201 stored with its key. Not once Redis was allowed to forget it."""
+    ours = Sale.stock_epoch.is_not(None) & (Sale.ends_at > func.now() - keep)
+    return bool(
+        await session.scalar(
+            select(
+                exists().where(
+                    Reservation.id == reservation_id, Sale.id == Reservation.sale_id, ours
+                )
+                | exists().where(
+                    IdempotencyKey.reservation_id == reservation_id,
+                    IdempotencyKey.response_code == 201,
+                    Sale.id == IdempotencyKey.sale_id,
+                    ours,
+                )
+            )
+        )
+    )
 
 
 async def _may_have_sold(session: AsyncSession, sale_id: uuid.UUID) -> bool:

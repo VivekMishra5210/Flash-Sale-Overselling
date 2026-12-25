@@ -1,6 +1,7 @@
 # ADR-0002: `redis_lua`: Redis owns the stock, Postgres follows
 
-Status: accepted (2026-12-24, Phase 6). Amends ADR-0001. Builds on ADR-0003, 0004 and 0005.
+Status: accepted (2026-12-24, Phase 6; completed with Phase 7's measurements on 2026-12-25). Amends ADR-0001. Builds on ADR-0003, 0004 and 0005.
+What happens when Redis loses data is in ADR-0006.
 
 ## Context
 With the Postgres strategies, one transaction covers stock, reservation, ledger and idempotency key. `redis_lua` moves the stock into Redis.
@@ -12,7 +13,8 @@ how to avoid that, but how every such state ends up correct.
    this stock.
 2. **Every script can be repeated.** It looks at the reservation first and returns the earlier result.
 3. **The stock change and its event are written by the same script** (`XADD` to the stream `fg:events`).
-4. **Only `stream_persister` moves the counters and the ledger in Postgres**, in stream order, each event once.
+4. **Only `stream_persister` moves the counters and the ledger in Postgres**, in stream order, each event once. The one exception is a rebuild by the
+   reconciler: it stops the persister and pauses the sale first (ADR-0006).
 
 ### Reserve
 The reservation id is chosen and saved with the idempotency lease **before** Redis is called. After a crash or a timeout the retry reads the same id, so
@@ -52,13 +54,16 @@ Missing keys, no answer, unsafe settings or the wrong strategy: `503 STOCK_UNAVA
 has a reservation, a second ledger row, or a key that is in progress or stored a `201`. The key matters: it is saved before Redis is called, so it reveals
 a sale even if Redis lost the stock and the stream together.
 
+Such a sale is not lost: the reconciler rebuilds it, from the same keys. It is the only code that may (ADR-0006).
+
 ### Clock
 Deadlines of these holds are set and checked with Redis's `TIME`, inside the scripts. The rule "the database clock decides" becomes "the clock of the
 store that decides". Postgres's copy of `expires_at` is used for display and an early `410` at checkout only.
 
 ### Durability
-AOF on, `noeviction`, a memory limit; the API and the workers refuse to use a Redis without them. `appendfsync` is `always` until Phase 7: `everysec` can
-lose about a second, and nothing repairs a lost `SOLD` yet, which would be sold again.
+AOF on, `noeviction`, a memory limit; the API and the workers refuse to use a Redis without them. `appendfsync` is `always`, for good
+(decided 2026-12-25). `everysec` can lose about a second. Phase 7 can rebuild a sale, but not undo this: Redis comes back a second older and sells a unit again
+*before* the first check notices. `everysec` stays available as a setting for those who accept that.
 
 ### What it costs (measured 2026-12-24)
 2,000 different buyers at once, one API container, `DB_POOL_SIZE` 20, client and all containers on one laptop. Median of 3 runs in rotating order.
@@ -74,6 +79,18 @@ lose about a second, and nothing repairs a lost `SOLD` yet, which would be sold 
   API's own Python process is the limit in both cases.
 - So `always` costs little here, and there is no measured reason to risk a lost second. Whether that holds with several API containers is for Phase 9.
 
+### What crashes cost (measured 2026-12-25)
+`make chaos`: 60 units, 150 buyers within 6 s, each fault 3 times. All runs kept every invariant and every promise.
+
+| Fault | Longest time without a sale | Until all stores agreed again | Drift |
+|---|---|---|---|
+| Redis killed, back after 5 s | 7.2–7.4 s | 0.7–1.7 s | None: the AOF had everything |
+| Redis killed **and its data deleted** | 3.5–7.2 s | 1.2–2.1 s | Stock missing, rebuilt every time |
+| `stream_persister` killed for 10 s, up to 219 events waiting | 0.1–0.2 s | 2.0–2.9 s | None: exactly explained as lag |
+
+The last column but one starts when the last buyer had finished and the fault was over. The check of the epoch that makes the rebuild safe costs a
+reserve 0.55 ms (ADR-0006).
+
 ## Alternatives
 - **Hand a hold over to Postgres at checkout.** Payment against expiry becomes a row lock, but Postgres then has to report back to Redis: a second
   direction with its own queue and its own crashes.
@@ -82,7 +99,8 @@ lose about a second, and nothing repairs a lost `SOLD` yet, which would be sold 
 - **An idempotency key inside the Lua script.** One step instead of two transactions, but the keys would leave Postgres and D2 would be reversed. See
   the measurements.
 - **A reservation id computed from the key.** Keys may be used again after 24 h and would return an old reservation.
-- **Refilling Redis from Postgres when keys are missing.** Postgres may be behind, and the difference would be sold twice.
+- **Refilling Redis from the Postgres counters when keys are missing.** They may be behind, and the difference would be sold twice. The rebuild of ADR-0006
+  starts from the promises instead, one by one.
 
 ## Consequences
 - A strategy's changes are not always undone by a rollback (ADR-0001). For `redis_lua`, safe repetition replaces it.
@@ -90,8 +108,8 @@ lose about a second, and nothing repairs a lost `SOLD` yet, which would be sold 
   compares both stores.
 - One persister limits the throughput. If it falls behind, selling goes on and Postgres lags further.
 - After a crash of the API, a retry with the same key gets `409 REQUEST_IN_PROGRESS` for up to 30 s.
-- A unit whose payment was interrupted stays sold until the provider delivers again. If it never does, Phase 7 has to find it.
-- **Not covered until Phase 7:** Redis losing data. The sale then stops with `503`, or, if only the last moments are lost, may forget a sale.
+- A unit whose payment was interrupted stays sold until the provider delivers again. If it never does, the reconciler asks the provider (ADR-0006).
+- If Redis loses its data, the sale answers `503` until the reconciler has rebuilt it. With `everysec`, the last second could be forgotten unnoticed.
 - If an interrupted payment is followed by a *different* payment with a wrong amount, both are marked for refund and the unit stays sold. One unit
   too few is sold, never one too many.
 
