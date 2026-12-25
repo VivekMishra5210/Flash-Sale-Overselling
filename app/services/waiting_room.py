@@ -20,16 +20,16 @@ from typing import Any
 import structlog
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.admission import AdmissionKeys
-from app.core.errors import AppError
+from app.core.errors import AppError, sale_not_found
 from app.db.merchant import all_merchants
-from app.db.models import Sale
+from app.db.models import Sale, SaleStatus
 from app.schemas.queue import QueueStatus, QueueTicket
-from app.services.sales import sale_not_found
+from app.strategies.base import UnitsLeft
 
 logger = structlog.stdlib.get_logger(__name__)
 
@@ -40,6 +40,8 @@ SHORTEST_POLL_S = 2.0
 PAUSE_AFTER_LOSS = timedelta(seconds=LONGEST_POLL_S + 2)
 # While all units are taken, somebody near the front asks this often whether one came back.
 POLL_WITHOUT_STOCK_S = 5.0
+# From the admission, not from the poll that fetches the token.
+ADMISSION_VALID = timedelta(minutes=3)
 KEEP_AFTER_END = timedelta(hours=1)
 _REMEMBERED_SALES = 10_000
 
@@ -63,6 +65,42 @@ def queue_keys(sale_id: uuid.UUID) -> list[str]:
     return [f"fg:queue:{sale_id}", f"fg:queue:{sale_id}:waiting", f"fg:queue:{sale_id}:admitted"]
 
 
+_RULES = (
+    Sale.id,
+    Sale.tenant_id,
+    Sale.waiting_room_enabled,
+    Sale.admit_rate_per_sec,
+    Sale.starts_at,
+    Sale.ends_at,
+)
+
+
+def _to_rules(row: Any) -> QueueRules:
+    return QueueRules(row[0], row[1], row[2], row[3] or 1, row[4], row[5])
+
+
+async def open_queues(session: AsyncSession) -> list[QueueRules]:
+    """The queues of all sales that are running, for the admitter."""
+    async with session.begin():
+        rows = await session.execute(
+            select(*_RULES).where(
+                Sale.waiting_room_enabled,
+                # SOLD_OUT too: units may come back.
+                Sale.status.in_([SaleStatus.LIVE, SaleStatus.SOLD_OUT]),
+                Sale.ends_at > func.now(),
+            )
+        )
+        return [_to_rules(row) for row in rows]
+
+
+def _keep_until(rules: QueueRules) -> int:
+    return int((rules.ends_at + KEEP_AFTER_END).timestamp())
+
+
+def to_ms_of(duration: timedelta) -> int:
+    return int(duration.total_seconds() * 1000)
+
+
 def to_ms(moment: datetime) -> int:
     return int(moment.timestamp() * 1000)
 
@@ -73,11 +111,15 @@ class WaitingRoom:
         self._redis: Any = redis
         self._keys = keys
         self._max_waiting = max_waiting
-        self._enter, self._poll = (
+        self._enter, self._poll, self._admit = (
             redis.register_script((_LUA / f"{name}.lua").read_text())
-            for name in ("queue_enter", "queue_poll")
+            for name in ("queue_enter", "queue_poll", "queue_admit")
         )
         self._rules: OrderedDict[uuid.UUID, QueueRules] = OrderedDict()
+
+    @property
+    def available(self) -> bool:
+        return self._keys is not None
 
     @property
     def keys(self) -> AdmissionKeys:
@@ -93,33 +135,47 @@ class WaitingRoom:
         with all_merchants(session):  # buyers name no merchant: it is the sale's
             async with session.begin():
                 row = (
-                    await session.execute(
-                        select(
-                            Sale.id,
-                            Sale.tenant_id,
-                            Sale.waiting_room_enabled,
-                            Sale.admit_rate_per_sec,
-                            Sale.starts_at,
-                            Sale.ends_at,
-                        ).where(Sale.id == sale_id)
-                    )
+                    await session.execute(select(*_RULES).where(Sale.id == sale_id))
                 ).one_or_none()
         if row is None:
             raise sale_not_found(sale_id)
-        rules = QueueRules(row[0], row[1], row[2], row[3] or 1, row[4], row[5])
+        rules = _to_rules(row)
         self._rules[sale_id] = rules
         if len(self._rules) > _REMEMBERED_SALES:
             self._rules.popitem(last=False)
         return rules
 
-    async def open(self, sale_id: uuid.UUID, ends_at: datetime) -> None:
+    async def open(self, sale_id: uuid.UUID, ends_at: datetime, *, empty_it: bool = False) -> None:
         """For a new sale: an empty queue. A queue that is not there counts as lost, and after a
-        loss nobody is admitted for a while. If this fails, exactly that happens."""
-        queue, *_ = queue_keys(sale_id)
-        async with self._redis.pipeline(transaction=True) as pipe:
-            pipe.hsetnx(queue, "resume_at", 0)
-            pipe.expireat(queue, ends_at + KEEP_AFTER_END)
-            await pipe.execute()
+        loss nobody is admitted for a while. If this fails, exactly that happens, and no more."""
+        queue, waiting, admitted = queue_keys(sale_id)
+        try:
+            async with self._redis.pipeline(transaction=True) as pipe:
+                if empty_it:
+                    pipe.delete(queue, waiting, admitted)
+                pipe.hsetnx(queue, "resume_at", 0)
+                pipe.expireat(queue, ends_at + KEEP_AFTER_END)
+                await pipe.execute()
+        except (RedisError, OSError) as exc:
+            logger.warning("queue_not_opened", sale_id=str(sale_id), error=repr(exc))
+
+    async def admit(self, rules: QueueRules, units: UnitsLeft | None) -> int:
+        """One round: how many of the waiting buyers were let in. `units`: None if unknown."""
+        return int(
+            await self._admit(
+                keys=queue_keys(rules.sale_id),
+                args=[
+                    rules.admit_rate_per_sec,
+                    units.available if units else -1,
+                    units.held if units else 0,
+                    to_ms_of(ADMISSION_VALID),
+                    to_ms(rules.starts_at),
+                    to_ms(rules.ends_at),
+                    _keep_until(rules),
+                    to_ms_of(PAUSE_AFTER_LOSS),
+                ],
+            )
+        )
 
     async def join(
         self, session: AsyncSession, sale_id: uuid.UUID, customer_id: str
@@ -216,7 +272,7 @@ class WaitingRoom:
         has_stock = state != "PAUSED"
         return answer(
             QueueStatus.WAITING,
-            None if has_stock else "All units are taken at the moment. Some may come back.",
+            None if has_stock else "No units are available at the moment. Some may come back.",
             position=ahead + 1 if until_start_s <= 0 else None,
             poll_after_ms=int(
                 1000
@@ -249,9 +305,9 @@ class WaitingRoom:
                         _score(self.keys.early_place(rules.sale_id, customer_id)),
                         to_ms(rules.starts_at),
                         to_ms(rules.ends_at),
-                        int((rules.ends_at + KEEP_AFTER_END).timestamp()),
+                        _keep_until(rules),
                         self._max_waiting,
-                        int(PAUSE_AFTER_LOSS.total_seconds() * 1000),
+                        to_ms_of(PAUSE_AFTER_LOSS),
                         place,
                     ],
                 )

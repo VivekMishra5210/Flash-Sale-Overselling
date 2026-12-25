@@ -75,6 +75,10 @@ services:
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
       MOCK_PAYMENT_URL: http://mock_payment:8001
       MOCK_WEBHOOK_SECRET: ${MOCK_WEBHOOK_SECRET:-dev-mock-webhook-secret}
+      # No default secret: with WAITING_ROOMS=on and none in .env, the API refuses to start.
+      WAITING_ROOMS: ${WAITING_ROOMS:-off}
+      ADMISSION_SECRET: ${ADMISSION_SECRET:-}
+      QUEUE_MAX_WAITING: ${QUEUE_MAX_WAITING:-100000}
       # Dev-only default. Set ADMIN_TOKEN= (empty) to run without the /admin routes.
       ADMIN_TOKEN: ${ADMIN_TOKEN-dev-admin-token}
     ports:
@@ -123,6 +127,20 @@ services:
     environment:
       <<: *app-env
       SCHEDULER_INTERVAL_MS: ${SCHEDULER_INTERVAL_MS:-1000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Lets waiting buyers in (ADR-0007). It signs nothing, so it does not get the secret.
+  admitter:
+    build: .
+    command: ["python", "-m", "workers.admitter"]
+    profiles: [core]
+    environment:
+      <<: *app-env
+      ADMIT_INTERVAL_MS: ${ADMIT_INTERVAL_MS:-500}
     depends_on:
       postgres:
         condition: service_healthy

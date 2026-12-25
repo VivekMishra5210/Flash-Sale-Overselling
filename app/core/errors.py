@@ -6,6 +6,7 @@ Every error response has the same shape:
 and may change.
 """
 
+import uuid
 from collections.abc import Mapping
 from http import HTTPStatus
 from typing import Any
@@ -55,6 +56,12 @@ class AppError(Exception):
         self.detail = detail
         self.extensions = extensions or {}
         self.headers = headers
+
+
+def sale_not_found(sale_id: uuid.UUID) -> AppError:
+    return AppError(
+        code="SALE_NOT_FOUND", status=404, title="Sale not found", detail=f"No sale {sale_id}."
+    )
 
 
 class Rejection(AppError):

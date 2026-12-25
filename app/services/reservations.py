@@ -9,12 +9,11 @@ import structlog
 from sqlalchemy import DateTime, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import AppError, Rejection
+from app.core.errors import AppError, Rejection, sale_not_found
 from app.db.merchant import all_merchants, one_merchant
 from app.db.models import Reservation, ReservationStatus, Sale, SaleStatus
 from app.schemas.reservations import ReservationResponse
 from app.services import idempotency
-from app.services.sales import sale_not_found
 from app.services.waiting_room import WaitingRoom, admission_required
 from app.strategies.base import (
     Conflict,

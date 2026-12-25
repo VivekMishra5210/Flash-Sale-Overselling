@@ -84,6 +84,12 @@ class RedisState:
     waiting_events: int  # in the stream, for all sales; 0 = Postgres has everything
 
 
+@dataclass(frozen=True, slots=True)
+class UnitsLeft:
+    available: int
+    held: int  # may come back
+
+
 @dataclass(slots=True)
 class ContentionStats:
     """Counted since the process started."""
@@ -179,6 +185,11 @@ class InventoryStrategy(Protocol):
     async def knows_reservation(self, stock_epoch: uuid.UUID, reservation_id: uuid.UUID) -> bool:
         """`in_redis` only: whether an earlier attempt made this reservation in this stock."""
         return False
+
+    async def units_left(self, session: AsyncSession, sale_id: uuid.UUID) -> UnitsLeft | None:
+        """What the waiting room goes by. A moment later it may be different, so it decides nothing
+        about a unit. None if it cannot be known at the moment, for example during a rebuild."""
+        ...
 
     async def persist_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> None:
         """Make sure Postgres has the reservation's row, with its current status. Only `in_redis`

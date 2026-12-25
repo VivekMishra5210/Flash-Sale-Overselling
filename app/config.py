@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     # The outbox relay: how often it looks for new events, and events per transaction.
     outbox_interval_ms: int = Field(default=500, ge=10, le=60_000)
     outbox_batch_size: int = Field(default=100, ge=1, le=1000)
+    # The admitter: pause between rounds. The rate of a sale does not depend on it.
+    admit_interval_ms: int = Field(default=500, ge=10, le=1000)
     scheduler_interval_ms: int = Field(default=1000, ge=10, le=60_000)
     # The expiry worker also deletes idempotency keys older than this. Until then a repeated
     # request gets its original answer.

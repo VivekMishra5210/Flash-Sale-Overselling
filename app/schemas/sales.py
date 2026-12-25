@@ -22,6 +22,8 @@ class SaleCreate(BaseModel):
     def _ends_after_start(self) -> Self:
         if self.ends_at <= self.starts_at:
             raise ValueError("ends_at must be after starts_at")
+        if self.waiting_room_enabled and self.admit_rate_per_sec is None:
+            raise ValueError("a waiting room needs admit_rate_per_sec")
         return self
 
 

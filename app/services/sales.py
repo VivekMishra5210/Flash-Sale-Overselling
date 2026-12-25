@@ -11,7 +11,7 @@ from datetime import timedelta
 from sqlalchemy import ColumnElement, CursorResult, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import AppError
+from app.core.errors import AppError, sale_not_found
 from app.db.models import (
     IdempotencyKey,
     Inventory,
@@ -32,28 +32,27 @@ from app.schemas.sales import ReservationCounts, SaleCreate, SaleStats
 from app.services.ledger import add_opening_balance, create_inventory
 from app.services.products import product_not_found
 from app.services.stream import lock_persister
+from app.services.waiting_room import WaitingRoom
 from app.strategies.base import InventoryStrategy
 
 MIN_LEAD_TIME = timedelta(seconds=10)
 WARM_UP_TIME = timedelta(seconds=60)
 
 
-def sale_not_found(sale_id: uuid.UUID) -> AppError:
-    return AppError(
-        code="SALE_NOT_FOUND", status=404, title="Sale not found", detail=f"No sale {sale_id}."
-    )
-
-
 async def create_sale(
-    session: AsyncSession, strategy: InventoryStrategy, tenant_id: uuid.UUID, data: SaleCreate
+    session: AsyncSession,
+    strategy: InventoryStrategy,
+    waiting_room: WaitingRoom,
+    tenant_id: uuid.UUID,
+    data: SaleCreate,
 ) -> Sale:
-    if data.waiting_room_enabled:
-        # Accepting it would promise a queue that does not exist.
+    if data.waiting_room_enabled and not waiting_room.available:
+        # Accepting it would promise a queue that nobody can join.
         raise AppError(
             code="WAITING_ROOM_UNAVAILABLE",
             status=422,
             title="Waiting room not available",
-            detail="Waiting rooms are not supported yet; send waiting_room_enabled: false.",
+            detail="This server runs without waiting rooms; send waiting_room_enabled: false.",
         )
     async with session.begin():
         # The sale and its stock are created together: a sale without stock cannot exist.
@@ -87,6 +86,8 @@ async def create_sale(
         )
         if warm_now:
             await strategy.warm(session, sale.id)
+    if sale.waiting_room_enabled:
+        await waiting_room.open(sale.id, sale.ends_at)
     return sale
 
 
@@ -223,7 +224,10 @@ async def _transition(
 
 
 async def reset_sale(
-    session: AsyncSession, strategy: InventoryStrategy, sale_id: uuid.UUID
+    session: AsyncSession,
+    strategy: InventoryStrategy,
+    sale_id: uuid.UUID,
+    waiting_room: WaitingRoom | None = None,
 ) -> None:
     """Dev/bench only: drop the sale's orders, payments, reservations, ledger and idempotency
     keys, restore full stock with a new opening balance, and make it LIVE. The only code that
@@ -270,3 +274,5 @@ async def reset_sale(
         await strategy.warm(session, sale_id)
     if old_epoch is not None:
         await strategy.forget(old_epoch)
+    if waiting_room is not None and sale.waiting_room_enabled:
+        await waiting_room.open(sale_id, sale.ends_at, empty_it=True)
