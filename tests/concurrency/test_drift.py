@@ -1,6 +1,7 @@
 """Lag is not drift, and drift is not lag. Nothing is repaired here."""
 
 import asyncio
+import itertools
 import random
 import uuid
 from typing import Any
@@ -55,11 +56,13 @@ async def test_a_busy_sale_with_a_slow_persister_never_looks_like_drift(
     for each in (sale_id, other_sale):  # the other one's events are in the same stream
         await warm(sessionmaker, redis_lua, each)
     busy = True
-    checks = checks_behind = 0
+    checks_behind = 0
 
     async def buyer(number: int) -> None:
         rng = random.Random(number)
-        for turn in range(14):
+        for turn in itertools.count():
+            if turn >= 14 and checks_behind > 20:  # a loaded machine checks less often
+                return
             where = sale_id if turn % 3 else other_sale
             if await attempt(sessionmaker, redis_lua, where, f"c{number}", key=f"k{turn}") != (
                 "RESERVED"
@@ -82,19 +85,21 @@ async def test_a_busy_sale_with_a_slow_persister_never_looks_like_drift(
             await asyncio.sleep(0.005)
 
     async def checker() -> None:
-        nonlocal checks, checks_behind
+        nonlocal checks_behind
         while busy:
             behind = await redis_lua.stream.waiting() > 0
             assert await counters_drift(sessionmaker, redis_lua, sale_id) is None
             assert await reservations_drift(sessionmaker, redis_lua, sale_id) is None
-            checks += 1
             checks_behind += behind
 
     others = [asyncio.create_task(job()) for job in (slow_persister, checker, checker)]
-    await asyncio.gather(*(buyer(n) for n in range(12)))
-    busy = False
-    await asyncio.gather(*others)
-    assert checks_behind > 20, (checks, checks_behind)
+    try:
+        async with asyncio.timeout(60):
+            await asyncio.gather(*(buyer(n) for n in range(12)))
+    finally:
+        busy = False
+        await asyncio.gather(*others)
+    assert checks_behind > 20
     while await persist(sessionmaker, redis_lua):
         pass
     assert await counters_drift(sessionmaker, redis_lua, sale_id) is None

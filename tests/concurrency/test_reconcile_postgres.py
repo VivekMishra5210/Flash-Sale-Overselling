@@ -98,6 +98,26 @@ async def test_damaged_counters_are_repaired_during_a_burst(
     assert await sale_status(sessionmaker, sale_id) == "SOLD_OUT"
 
 
+async def test_an_optimistic_buyer_who_read_before_the_repair_must_read_again(
+    sessionmaker: Sessions, make_sale: SaleFactory, engine: AsyncEngine
+) -> None:
+    """They hold no lock. Only a new version tells them that their numbers are outdated."""
+    sale_id = await make_sale(units=5)
+    await damage(sessionmaker, sale_id, available=3)
+    async with sessionmaker() as session:
+        read = await session.scalar(select(Inventory.version).where(Inventory.sale_id == sale_id))
+        await session.rollback()
+        repaired = await reconcile_sale(engine, OptimisticStrategy(50, 5), FakeProvider(), sale_id)
+        assert repaired is Outcome.REPAIRED
+        written = await session.scalar(
+            update(Inventory)
+            .where(Inventory.sale_id == sale_id, Inventory.version == read)
+            .values(available=2)
+            .returning(Inventory.available)
+        )
+    assert written is None
+
+
 @pytest.mark.parametrize("strategy", CORRECT, ids=NAMES)
 async def test_a_reservation_that_is_being_written_is_counted_once(
     sessionmaker: Sessions,

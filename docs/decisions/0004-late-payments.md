@@ -70,7 +70,7 @@ Our order id is the provider's `receipt`, so repeating the call returns the same
   ([docs](https://razorpay.com/docs/webhooks/)). So the Razorpay account must not be shared with another application that creates orders.
   Payments without any order are ignored with a 2xx.
 - After a payment with a wrong amount the order can no longer be paid, even while the hold is live.
-- If a webhook never arrives, a paid order stays unpaid here. Asking the provider is not in the plan; consider it in Phase 7.
+- If a webhook never arrives, the reconciler finds the payment by asking the provider (Phase 7, ADR-0006).
 - Refunds are only announced, not made (D4).
 - `processed_webhooks` grows without limit. Rows older than the provider's retry period could be deleted.
 - `naive` sells units it does not have, and now also takes the money for them. I1, I2 and I5 show it; I4 still passes.
@@ -81,3 +81,8 @@ Tests: `tests/integration/test_webhooks.py`, `test_checkout.py`, `test_journey.p
 ## Amendment (Phase 6): an unpaid order is closed by how its hold ended
 `fail_unpaid_orders` used the hold's deadline. With `redis_lua`, a hold may be sold in Redis while Postgres still says `HELD`, so the deadline proves nothing. For
 every strategy an order is now closed once its reservation is `EXPIRED` or `RELEASED`, and for `redis_lua` only if Redis has sold it nothing. See ADR-0002.
+
+## Amendment (Phase 7): asking the provider, and lost holds
+- A payment found by asking is handled by the same function as a webhook, so everything above applies to it.
+- **"Redis does not know this hold" is not "the hold has ended".** Before Phase 7, a payment in time was marked for refund if Redis had lost the hold and the sale
+  was over. It now answers `503` until the reconciler has rebuilt the sale. See ADR-0006.

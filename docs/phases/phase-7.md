@@ -1,6 +1,7 @@
 # Phase 7 — Outbox relay, reconciliation, chaos (plan)
 
-Status: **approved by the owner on 2026-12-25, with all seven decisions; being built.** Branch `phase-7-reconcile-chaos`.
+Status: **complete 2026-12-25, waiting for the owner's review.** Approved the same day with all seven decisions. Branch `phase-7-reconcile-chaos`.
+**The result is at the end.**
 Source: `docs/plan.md` §8.8, §8.9, §11 Phase 7, §12.3; ADR-0002, 0004, 0005; decisions D42, D50. Rules: `CLAUDE.md`. External facts were read in the
 official docs on 2026-12-25 and are linked where used.
 
@@ -262,3 +263,152 @@ nginx, waiting room, rate limits (8) · Prometheus (9) · losing Postgres · ref
 3. What the fence stops, with the example of a `201` that is stored a moment too late.
 4. Why repairs add ledger rows and never change one.
 5. Why "exactly once" is not possible for the outbox, and what replaces it.
+
+---
+
+# Result (2026-12-25)
+
+## What was built
+- **`workers/reconciler.py`** (every 5 s): finds drift exactly, rebuilds a Redis sale, corrects Postgres counters, asks the provider about unpaid orders.
+- **`workers/outbox_relay.py`**: publishes the outbox at least once.
+- **The fence**: every save of a reserve, checkout, release or payment checks epoch and pause.
+- **`POST /admin/reconcile`** (`?sale_id=` for one sale): the same check, now, with the outcome per sale.
+- **`make chaos`**: eight faults on a stack of its own.
+- Tables `stream_positions` and `drift_reports`; new columns on `sales` and `orders`. **One migration: run `make migrate`.**
+
+## The owner's eight rules
+| Rule | Proof |
+|---|---|
+| 1 Epoch at commit | `test_epoch_fence.py`: a reserve has its unit, Redis is wiped and rebuilt, the old request saves its `201` → refused with `503`. The same for checkout, payment, release |
+| 2 One atomic read, position per epoch | `test_drift.py`: checks during a busy sale with a slow persister, always exactly even |
+| 3 Pause, look again, one reconciler | `test_rebuild.py`: false alarm, two reconcilers, a crash after each step, a replaced reconciler |
+| 4 `naive`, `local_lock` | `test_reconcile_postgres.py`: every row the same before and after |
+| 5 Lost webhooks | `test_polling.py`; chaos C6 |
+| 6 The two gaps | Below |
+| 7 Keys | `test_secrets_in_logs.py`. **Merged code did leak them** into error logs; fixed in step 71. If you ever ran it with real keys and an error was logged, make new test keys |
+| 8 `chaos.py` | `test_chaos_stack.py`: other project, other directory, remote Docker, ports in use |
+
+**The two gaps, first failing on the old code:**
+```
+payment for a hold Redis lost, after the sale:   assert 204 == 503
+checkout of a hold only in the lost stream:      assert (404, 'RESERVATION_NOT_FOUND') == (503, 'STOCK_UNAVAILABLE')
+```
+
+## Bugs found while building
+- **A rebuild that died at one certain point left the sale closed for ever.** The process stopped after the commit, before it had deleted the old stock. My crash test found it. Now every older
+  stock of the sale is deleted (D57).
+- **Local variables in error logs** contained both Razorpay secrets (rule 7).
+- Four tests depended on timing or on what other tests left behind. Two failed only under load, one only in a certain order. All four are fixed in the tests; the product was right.
+
+## Decisions I made on my own
+In `CLAUDE.md` as D56 to D60, reasons in ADR-0006. The ones to look at:
+- **A paid hold that ran out during the outage** counts as sold only if units are left. Otherwise its payment is a late one, which can mean a refund.
+- **The pause between questions to the provider grows to 6 h at most.** So the mark for manual review comes between 48 h and about 54 h, not exactly at 48.
+- **Marked orders are not closed.** If the webhook arrives after all, they are paid normally.
+- **Nobody sees the mark yet** except in the log and the table. An admin list or an alert would be Phase 9.
+
+## Chaos: every scenario 3 times, 39 runs, 0 failed
+60 units, 150 buyers within 6 s. Raw data: `benchmark/results/chaos-20261225T125428Z.json`. Times are the three runs, in seconds.
+
+| ID | Strategy | Longest gap without a sale | Until everything agreed | Drift found → repaired |
+|---|---|---|---|---|
+| C1 Redis killed | `redis_lua` | 7.33 · 7.37 · 7.17 | 0.73 · 1.04 · 1.68 | None |
+| C1b Redis and its data | `redis_lua` | 6.67 · 7.20 · 3.53 | 2.05 · 1.16 · 2.03 | **`STOCK_MISSING` → `REPAIRED`** for both sales, all 3 runs |
+| C2 `stream_persister` | `redis_lua` | 0.13 · 0.16 · 0.21 | 2.90 · 2.04 · 2.91 | None; 217 · 216 · 219 events of lag |
+| C3 one of two APIs | `redis_lua` | 0.21 · 0.27 · 0.17 | 3.53 · 0.63 · 0.63 | None |
+| | `atomic` | 0.14 · 0.15 · 0.15 | 2.37 · 0.41 · 2.69 | None |
+| C4 unhappy provider | `redis_lua` | 0.15 · 0.13 · 0.12 | 6.89 · 5.95 · 6.30 | None; 5 · 5 · 4 late or refunded |
+| | `atomic` | 0.15 · 0.12 · 0.15 | 6.00 · 6.30 · 6.26 | None; 7 · 5 · 2 |
+| C5 `expiry_worker` | `redis_lua` | 0.13 · 0.18 · 0.19 | 2.72 · 1.23 · 2.78 | None |
+| | `atomic` | 0.14 · 0.09 · 0.11 | 1.19 · 1.09 · 1.08 | None |
+| C6 lost webhooks | `redis_lua` | 0.16 · 0.12 · 0.15 | 2.37 · 4.28 · 5.59 | None; 1 · 4 · 2 late or refunded |
+| | `atomic` | 0.14 · 0.14 · 0.17 | 4.52 · 4.15 · 4.46 | None; 5 · 3 · 3 |
+| C7 `outbox_relay` | `redis_lua` | 0.15 · 0.14 · 0.15 | 0.06 · 0.06 · 0.07 | None; 0 · 1 · 0 events published twice, none missing |
+| | `atomic` | 0.13 · 0.11 · 0.10 | 0.11 · 0.10 · 0.09 | None; no copies |
+
+- "Until everything agreed" starts when the last buyer is done and the fault is over.
+- In C6 (and all others) the provider is asked after 3 s instead of 60. Really it takes a minute longer.
+- C1b's gap depends on where in its 5 s round the reconciler is, and Redis is back sooner than in C1.
+- Drift was found only where data was really deleted. Lag, crashes and restarts never caused a false repair.
+
+**Not shown:** nginx noticing a dead replica (Phase 8), the loss of Postgres, more load than this, and anything against the real Razorpay.
+
+## Measured
+| What | Result |
+|---|---|
+| Pause of a rebuild, 100 / 1,000 / 5,000 / 20,000 reservations | 0.08–0.13 / 0.39–0.45 / 1.9–2.0 / 7.4–8.0 s |
+| Cost of the fence per `redis_lua` reserve | 0.55 ms (12.38 → 12.95 ms, 500 pairs). `atomic` as a control: 0.05 ms |
+| The same in a burst of 400 (median of 10) | 2.45 → 2.53 s; within the spread |
+| Outbox stream, 10,000 events | 4.4 MB |
+
+Client and servers on one laptop, scratch Postgres in memory. Compare the pairs, not the absolute numbers.
+
+## Test results
+- **551 tests**, lint and types: passed before every commit. I ran the same lint, type check and tests as `make lint typecheck test`, but split into 10 parallel
+  parts on scratch servers, so your dev database was not used.
+- **Concurrency suite: 21 of 21 runs**, 179 tests each. The first round was 19 of 21: one test wanted "more than 20 checks" and got 19 or 20 on the loaded machine. No check in it found
+  a false drift. The test now runs until it has enough; then the whole round was repeated.
+- **Deliberate bugs: 72 of 72 caught**, 3 controls without a bug passed. Most are in the fence, the pause, the rebuild and the provider questions. In the first round three were not
+  caught (two missing persister locks, a kept advisory lock), and one only by luck (`version` not raised); each now has a test.
+
+## Commits
+| Commit | Message |
+|---|---|
+| `0f4810c` | 71 - add stream positions, drift reports and the paused state, and keep secrets out of logged exceptions |
+| `b565ed0` | 72 - refuse to save a reservation, checkout, release or payment if the stock was paused or replaced |
+| `783630f` | 73 - find drift exactly: counters plus unapplied events, reservation by reservation, and naive's oversell |
+| `e44230f` | 74 - rebuild a sale in Redis from what Postgres can prove: paused, checked again, under a new epoch |
+| `5a2f9b6` | 75 - repair counters and status of the Postgres strategies, and only report naive, local_lock and oversold sales |
+| `268dfa0` | 76 - ask the provider about unpaid orders whose hold has ended, also during a rebuild, and flag them after 48 hours |
+| `19eac49` | 77 - add the reconciler and outbox_relay workers, POST /admin/reconcile, and their Compose services |
+| `72b1669` | 78 - add make chaos: eight faults against a stack of its own, with free ports and a guard |
+| the last one | 79 - record the chaos runs and measurements, finish ADR-0002, add ADR-0006 and the phase report |
+
+## Try it
+```
+make migrate && make up && make seed
+make burst STRATEGY=redis_lua
+docker compose logs reconciler | tail
+curl -s -X POST http://localhost:8000/admin/reconcile -H 'X-Admin-Token: dev-admin-token'
+make chaos ARGS="C1b --strategy redis_lua"        # own stack, about a minute; removes itself
+```
+
+## Open
+- **The manual Razorpay run, before Phase 9 (D51).** It has a new step 7b: a webhook that never comes, and the format of the payments-of-an-order answer.
+- An event that cannot be applied still stops `stream_persister`. The reconciler reports it, a person must act.
+- `outbox`, `processed_webhooks` and `drift_reports` are never cleaned up.
+- For Phase 9: metrics for drift, the age of the lag and orders to review.
+
+## Pull request
+**Title:** `Phase 7: outbox relay, reconciliation, chaos tests`
+
+```
+## What
+- reconciler: finds drift between Redis and Postgres exactly (counters + events not yet applied), pauses the
+  sale, checks again and rebuilds it under a new epoch. Corrects counters of the Postgres strategies.
+  naive, local_lock and oversold sales are only reported.
+- Epoch fence: reserve, checkout, release and payment check epoch and pause in the transaction that saves.
+- Lost webhooks: unpaid orders whose hold has ended are asked about at the provider, through the same code as
+  webhooks. Marked for review after 48 h.
+- outbox_relay: at least once, stable event_id, bounded stream.
+- POST /admin/reconcile, make chaos (8 faults, own Compose project).
+
+## Fixes in merged code
+- Exceptions in the log contained local variables, among them the Razorpay key and webhook secrets.
+- A payment in time was marked for refund if Redis had lost the hold and the sale was over.
+- Checkout answered 404 for a hold that only the lost stream knew.
+
+## Migration
+One: stream_positions, drift_reports, new columns on sales and orders, one index. Run `make migrate`.
+
+## Measured
+39 chaos runs, 0 failed. Rebuild pause about 0.4 s per 1,000 reservations. The fence costs 0.55 ms per
+redis_lua reserve.
+
+## Decisions
+ADR-0006; ADR-0002 and ADR-0004 updated. appendfsync stays `always`.
+
+## Not included
+nginx and the waiting room (Phase 8), Prometheus (Phase 9), refunds themselves. The manual Razorpay test-mode
+run is still open.
+```
