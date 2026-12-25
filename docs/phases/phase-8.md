@@ -308,7 +308,7 @@ Verified customers · limits per address · protection between merchants during 
 | 5 | PyJWT, nginx, `ADMISSION_SECRET` | As approved, stricter by your rule 5: no default anywhere |
 | 6 | Sold-out fast path moves to the queue | As approved |
 | 7 | Three containers are an extra | As approved |
-| 8 | Commits by Claude | `81` to `89` and `88a` |
+| 8 | Commits by Claude | `81` to `89`, `88a` and `89a` |
 
 None of them weakens an invariant or goes beyond `docs/plan.md`.
 
@@ -410,11 +410,11 @@ All 13 scenarios three times, with `redis_lua` and, where it applies, `atomic`. 
 - **678 tests**, lint and types: passed before every commit (split into 10 parallel parts on scratch servers, so your dev database was not used).
 - **Concurrency suite: 20 of 20 runs.**
 - **Deliberate bugs: 66 of 67 caught**, 27 of 27 controls passed in the final round. The one that is not caught has no effect: without the check "before the start", the calculation of the rate still admits nobody. In the first
-  round four more were not caught. Three now have a test; the fourth sat in a check that could never be reached, which I removed.
+  round three more were not caught. Two now have a test; the third sat in a check that could never be reached, which I removed. Two tests also failed there without any bug, because of the clock.
 
 ## What it costs
-Compared with `main`, taking turns: **0.98 ms more per reserve with `atomic`** (9.21 → 10.17 ms), **0.83 ms with `redis_lua`** (9.75 → 10.56 ms). Bursts of 400: 2.72 → 3.07 s and 2.35 → 2.63 s, so 12–13% longer. Most of it is
-the second net between merchants, which looks at every query.
+Compared with `main`, taking turns: **0.98 ms more per reserve with `atomic`** (9.21 → 10.17 ms), **0.83 ms with `redis_lua`** (9.75 → 10.56 ms). Bursts of 400: 2.72 → 3.07 s and 2.35 → 2.63 s, so 12–13% longer. This is
+the whole phase together; I did not measure its parts separately at the end.
 
 ## Not shown
 - `make scale` itself was not started, so as not to touch your running stack. The chaos stack uses the same services and the same `nginx.conf`.
@@ -440,7 +440,8 @@ For waiting rooms, first put `WAITING_ROOMS=on` and a secret into `.env` (the co
 | `ab794d2` | 87 - measure with several client processes and check that they are not the limit; 10,000 buyers in one waiting room |
 | `4e5cb41` | 88 - chaos behind nginx: kill, stop and freeze a container; kill the admitter; wipe Redis while buyers queue |
 | `374f408` | 88a - longer pause after a lost queue, because the clock of a laptop can jump; tests and load tools go by the clock that decides |
-| this one | 89 - record the measurements and chaos runs, add ADR-0007 and ADR-0008 and the phase report |
+| `b8585c9` | 89 - record the measurements and chaos runs, add ADR-0007 and ADR-0008 and the phase report |
+| this one | 89a - correct two statements in the phase report |
 
 ## Open
 - **The manual Razorpay run, before Phase 9 (D51).**
