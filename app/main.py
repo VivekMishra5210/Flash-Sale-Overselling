@@ -27,6 +27,7 @@ from app.db.redis import create_redis
 from app.db.session import create_engine, create_health_engine, create_sessionmaker
 from app.services.payments.base import PaymentProvider
 from app.services.payments.factory import create_provider
+from app.services.rate_limit import RateLimiter
 from app.strategies.factory import create_strategy
 
 logger = structlog.stdlib.get_logger(__name__)
@@ -57,6 +58,7 @@ def create_app(
             redis=redis,
             strategy=strategy,
             payments=provider,
+            rate_limiter=RateLimiter(redis),
         )
         logger.info(
             "startup",

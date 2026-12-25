@@ -18,6 +18,7 @@ from app.core.security import hash_api_key, tokens_match
 from app.db.merchant import allow_all_merchants, limit_to
 from app.db.models import Tenant
 from app.services.payments.base import PaymentProvider
+from app.services.rate_limit import RateLimiter
 from app.strategies.base import InventoryStrategy
 
 
@@ -30,6 +31,7 @@ class Resources:
     redis: Redis
     strategy: InventoryStrategy
     payments: PaymentProvider
+    rate_limiter: RateLimiter
 
 
 def get_resources(request: Request) -> Resources:
@@ -88,19 +90,29 @@ RedisDep = Annotated[Redis, Depends(get_redis)]
 
 
 async def get_tenant_id(
-    session: SessionDep, x_api_key: Annotated[str | None, Header()] = None
+    resources: ResourcesDep,
+    session: SessionDep,
+    x_api_key: Annotated[str | None, Header()] = None,
 ) -> uuid.UUID:
-    tenant_id = None
+    """The merchant whose key this is. Everything that needs it also counts for its rate limit."""
+    tenant = None
     if x_api_key is not None:
         # Its own transaction, finished before the service opens one on the same session.
         async with session.begin():
-            tenant_id = await session.scalar(
-                select(Tenant.id).where(Tenant.api_key_hash == hash_api_key(x_api_key))
-            )
-    if tenant_id is None:
+            tenant = (
+                await session.execute(
+                    select(Tenant.id, Tenant.rate_limit_per_sec).where(
+                        Tenant.api_key_hash == hash_api_key(x_api_key)
+                    )
+                )
+            ).one_or_none()
+    if tenant is None:
         raise AppError(code="INVALID_API_KEY", status=401, title="Missing or invalid X-API-Key")
-    limit_to(session, tenant_id)
+    tenant_id: uuid.UUID = tenant.id
     structlog.contextvars.bind_contextvars(tenant_id=str(tenant_id))
+    # After the key, so that nobody can use up another merchant's limit.
+    await resources.rate_limiter.check(tenant_id, tenant.rate_limit_per_sec)
+    limit_to(session, tenant_id)
     return tenant_id
 
 
