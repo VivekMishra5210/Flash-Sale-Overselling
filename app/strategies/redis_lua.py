@@ -108,11 +108,11 @@ class RedisLuaStrategy(InventoryStrategy):
         """Refuses to start on a Redis that could lose stock. One that does not answer is checked
         before its first use instead; until then every request gets STOCK_UNAVAILABLE."""
         try:
-            await self._check_settings()
+            await self.check_settings()
         except RedisError as exc:
             logger.warning("redis_not_checked", error=repr(exc))
 
-    async def _check_settings(self) -> None:
+    async def check_settings(self) -> None:
         if not self._settings_checked:
             await check_settings(self._redis, require_persistence=self._require_persistence)
             self._settings_checked = True
@@ -121,7 +121,7 @@ class RedisLuaStrategy(InventoryStrategy):
     async def _in_redis(self) -> AsyncIterator[RedisStock]:
         """Whatever goes wrong, the answer is "not now", never "sold out"."""
         try:
-            await self._check_settings()
+            await self.check_settings()
             yield self._stock
         except (RedisError, UnsafeRedisSettings) as exc:
             logger.error("redis_failed", error=repr(exc))

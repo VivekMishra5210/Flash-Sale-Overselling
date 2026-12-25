@@ -8,6 +8,7 @@ and a hold from before still points to the old ones.
 """
 
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -120,6 +121,10 @@ def _holds_key(epoch: uuid.UUID) -> str:
     return f"fg:{epoch}:holds"
 
 
+def _customer_key(epoch: uuid.UUID, customer_id: str) -> str:
+    return f"fg:{epoch}:customer:{customer_id}"
+
+
 def _reservation_key(reservation_id: uuid.UUID) -> str:
     return f"fg:reservation:{reservation_id}"
 
@@ -131,7 +136,7 @@ def _keys(epoch: uuid.UUID, reservation_id: uuid.UUID, customer_id: str) -> list
         _sale_key(epoch),
         _holds_key(epoch),
         f"fg:{epoch}:customers",
-        f"fg:{epoch}:customer:{customer_id}",
+        _customer_key(epoch, customer_id),
         EVENTS,
     ]
 
@@ -143,27 +148,75 @@ class RedisStock:
         # redis-py types every reply as bytes or str; ours are str (decode_responses).
         self._redis: Any = redis
         self._keep_after_end_s = keep_after_end_s
-        self._create, self._reserve, self._end_hold, self._snapshot = (
-            redis.register_script((_LUA / name).read_text())
-            for name in ("create.lua", "reserve.lua", "end_hold.lua", "snapshot.lua")
+        self._create, self._reserve, self._end_hold, self._snapshot, self._restore = (
+            redis.register_script((_LUA / f"{name}.lua").read_text())
+            for name in ("create", "reserve", "end_hold", "snapshot", "restore")
         )
 
-    async def create(self, epoch: uuid.UUID, sale: SaleStock) -> bool:
-        keep_until = int(sale.ends_at.timestamp()) + self._keep_after_end_s
+    async def create(
+        self, epoch: uuid.UUID, sale: SaleStock, counters: Counters | None = None
+    ) -> bool:
+        """With full stock unless `counters` says otherwise."""
+        counters = counters or Counters(sale.units, 0, 0)
         created = await self._create(
             keys=[_sale_key(epoch), _EPOCHS],
             args=[
                 str(epoch),
                 str(sale.sale_id),
                 str(sale.tenant_id),
-                sale.units,
+                counters.available,
                 sale.customer_limit,
                 sale.hold_ttl_seconds * 1000,
                 _to_ms(sale.ends_at),
-                keep_until,
+                self._keep_until(sale),
+                counters.held,
+                counters.sold,
             ],
         )
         return bool(created)
+
+    def _keep_until(self, sale: SaleStock) -> int:
+        return int(sale.ends_at.timestamp()) + self._keep_after_end_s
+
+    async def restore(
+        self, epoch: uuid.UUID, sale: SaleStock, holds: Sequence[Hold], counters: Counters
+    ) -> bool:
+        """A rebuilt stock. The sale itself comes last, so nobody can use a half-written one. False
+        if a later rebuild has overtaken this one."""
+        keep_until = self._keep_until(sale)
+        units: Counter[str] = Counter()
+        for start in range(0, len(holds), BATCH):
+            async with self._redis.pipeline(transaction=False) as pipe:
+                for hold in holds[start : start + BATCH]:
+                    if hold.status in (HoldStatus.HELD, HoldStatus.SOLD):
+                        units[hold.customer_id] += hold.quantity
+                    await self._restore(
+                        keys=[
+                            _reservation_key(hold.id),
+                            _holds_key(epoch),
+                            _customer_key(epoch, hold.customer_id),
+                        ],
+                        args=[
+                            str(epoch),
+                            str(hold.id),
+                            str(sale.sale_id),
+                            str(sale.tenant_id),
+                            hold.customer_id,
+                            hold.quantity,
+                            _to_ms(hold.expires_at),
+                            hold.status.value,
+                            keep_until,
+                        ],
+                        client=pipe,
+                    )
+                if not all(await pipe.execute()):
+                    return False
+        if units:
+            async with self._redis.pipeline(transaction=True) as pipe:
+                pipe.hset(f"fg:{epoch}:customers", mapping=dict(units))
+                pipe.expireat(f"fg:{epoch}:customers", keep_until)
+                await pipe.execute()
+        return await self.create(epoch, sale, counters)
 
     async def delete(self, epoch: uuid.UUID) -> None:
         """The counters and the list of holds. What is left times out."""
@@ -171,6 +224,10 @@ class RedisStock:
             pipe.delete(_sale_key(epoch), _holds_key(epoch), f"fg:{epoch}:customers")
             pipe.hdel(_EPOCHS, str(epoch))
             await pipe.execute()
+
+    async def epochs_of(self, sale_id: uuid.UUID) -> list[uuid.UUID]:
+        stocks = await self._redis.hgetall(_EPOCHS)
+        return [uuid.UUID(epoch) for epoch, sale in stocks.items() if sale == str(sale_id)]
 
     async def exists(self, epoch: uuid.UUID) -> bool:
         return bool(await self._redis.exists(_sale_key(epoch)))
@@ -231,7 +288,7 @@ class RedisStock:
 
     async def customer_due_holds(self, epoch: uuid.UUID, customer_id: str) -> list[uuid.UUID]:
         due = await self._redis.zrange(
-            f"fg:{epoch}:customer:{customer_id}", "-inf", await self._now_ms(), byscore=True
+            _customer_key(epoch, customer_id), "-inf", await self._now_ms(), byscore=True
         )
         return [uuid.UUID(reservation_id) for reservation_id in due]
 
@@ -286,6 +343,9 @@ class RedisStock:
     async def run_id(self) -> str:
         """Changes when Redis restarts."""
         return str((await self._redis.info("server"))["run_id"])
+
+    async def now(self) -> datetime:
+        return _from_ms(str(await self._now_ms()))
 
     async def _now_ms(self) -> int:
         seconds, microseconds = await self._redis.time()
