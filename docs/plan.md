@@ -129,7 +129,7 @@ Locust / burst script  (simulated buyers)
           ▲                │
           └──── Workers ───┘
                 ├─ sale_scheduler   (SCHEDULED → WARMING → LIVE → ENDED)
-                ├─ admitter         (waiting room → issues admission tokens)
+                ├─ admitter         (waiting room → lets buyers in)
                 ├─ expiry_worker    (calls strategy.expire_due() to release expired holds)
                 ├─ stream_persister (Redis Stream → Postgres, for redis_lua strategy)
                 ├─ outbox_relay     (publishes outbox events / merchant webhooks)
@@ -337,15 +337,19 @@ Performing the refund is out of scope. Document this in an ADR.
 
 ### 8.6 Waiting room
 - Enabled per sale by `sales.waiting_room_enabled` (default false); admission rate from `sales.admit_rate_per_sec`.
-- Redis sorted set per sale. Before `starts_at`, early arrivals get a **random score** (fair shuffle);
-  after start, score = arrival time (FIFO).
-- `admitter` worker admits `admit_rate_per_sec` buyers/sec, issues a short-lived JWT admission
-  token (`sale_id`, `customer_id`, `exp` ≈ 3–5 min).
-- Reserve endpoint verifies the token and that `customer_id` matches.
-- **Sold-out fast path**: the `sold_out` field of the sale's hash in Redis is checked first; reject without touching Postgres.
+- Redis sorted set per sale. Before `starts_at` the score is a keyed hash of sale and customer (fair shuffle, always the
+  same for the same buyer); after start, score = arrival time (FIFO). The ticket carries the place, signed, so buyers bring
+  the queue back if Redis loses it; nobody is admitted for 35 s after that. (Changed in Phase 8, ADR-0007.)
+- `admitter` worker admits `admit_rate_per_sec` buyers/sec while units are available. The API signs the short-lived JWT
+  admission token (sale, customer, `exp` = admission + 3 min) when the admitted buyer polls.
+- Reserve endpoint verifies the token and that `customer_id` matches. An existing idempotent answer is replayed even if the
+  token has expired; an expired token never starts a new reservation.
+- **Sold-out fast path**: polls say `SOLD_OUT` without touching Postgres. A reserve still looks up its key first (D16).
+- **Known limits:** customer ids are unverified (one person can hold many places), and buyer endpoints have no rate limit.
 
 ### 8.7 Rate limiting
-Per-tenant token bucket implemented as a Redis Lua script; `429 RATE_LIMITED` with `Retry-After`.
+Per-tenant token bucket implemented as a Redis Lua script; `429 RATE_LIMITED` with `Retry-After`. Only for the merchant API,
+and open when Redis is down (ADR-0008). Buyer endpoints are not limited; nginx limits polls per ticket.
 
 ### 8.8 Outbox
 State change and its event row are written in one transaction. `outbox_relay` polls unpublished rows
@@ -628,11 +632,13 @@ from them. **Never fabricate, estimate, or hand-edit benchmark numbers.**
 | C1 | Kill Redis mid-sale, restart after 5s |
 | C1b | Kill Redis and delete its data |
 | C2 | Kill `stream_persister` mid-sale, restart after 10s |
-| C3 | Kill one API replica mid-sale |
+| C1q | C1b while buyers wait in a queue |
+| C3 | Kill one API replica mid-sale; behind nginx: kill (C3k), stop (C3s), freeze (C3f) |
 | C4 | Payment provider: 30% failures + 20% duplicate webhooks + delayed webhooks past hold expiry |
 | C5 | Kill `expiry_worker` while holds are expiring |
 | C6 | Payment provider never delivers some webhooks |
 | C7 | Kill `outbox_relay` while it publishes |
+| C8 | Kill `admitter` while buyers wait |
 
 Each ends with reconciliation + invariant check; record drift found and repaired.
 
