@@ -425,7 +425,7 @@ async def test_redis_wiped_again_and_again_during_a_busy_sale(
     shop: Shop,  # noqa: F811
     repair: Reconcile,
 ) -> None:
-    """Buyers reserve, pay and release while Redis loses everything four times and the reconciler
+    """Buyers reserve, pay and release while Redis loses everything three times and the reconciler
     and the persister do their work. Whoever got an answer must find it still true at the end."""
     units = 30
     sale_id = await shop.sale(units=units)
@@ -497,9 +497,13 @@ async def test_redis_wiped_again_and_again_during_a_busy_sale(
             await asyncio.sleep(0.03)
 
     async def disaster() -> None:
-        for _ in range(4):
-            await asyncio.sleep(0.4)
+        for wipes in range(1, 4):
+            await asyncio.sleep(0.3)
             await shop.redis.flushdb()
+            for _ in range(500):  # until this one is repaired
+                if len(await reports(shop.sessions, sale_id)) >= wipes:
+                    break
+                await asyncio.sleep(0.02)
 
     # In-progress leases of interrupted requests would make retries wait 30 s.
     others = [asyncio.create_task(job()) for job in (workers, reconciler, disaster)]
@@ -525,4 +529,4 @@ async def test_redis_wiped_again_and_again_during_a_busy_sale(
     assert report.ok, report.checks
     assert report.snapshot.sold == len(paid)
     repaired = await reports(shop.sessions, sale_id)
-    assert repaired.count(("STOCK_MISSING", "REPAIRED")) >= 2
+    assert repaired.count(("STOCK_MISSING", "REPAIRED")) >= 3

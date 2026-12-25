@@ -33,6 +33,7 @@ from app.db.models import (
     Reservation,
     ReservationStatus,
     Sale,
+    SaleStatus,
     StreamPosition,
 )
 from app.services.stream import MOVES, lock_persister
@@ -278,6 +279,7 @@ class PostgresStock:
     counters: Counters
     promised: Counters  # calculated from the reservations; `available` may be negative
     ledger: Counters  # the ledger, added up
+    sale_status: str
 
     @property
     def drift(self) -> Drift | None:
@@ -292,6 +294,16 @@ class PostgresStock:
         if not self.counters == self.promised == self.ledger:
             return Drift(DriftKind.COUNTERS, numbers)
         return None
+
+    @property
+    def fitting_status(self) -> SaleStatus | None:
+        """What `sales.status` should be instead, if anything. It changes in the transaction that
+        changes `available`, also for redis_lua, so lag cannot part them. A sale that has not begun
+        or is over is left alone."""
+        if self.sale_status not in (SaleStatus.LIVE, SaleStatus.SOLD_OUT):
+            return None
+        fits = SaleStatus.LIVE if self.counters.available else SaleStatus.SOLD_OUT
+        return None if fits == self.sale_status else fits
 
 
 async def read_postgres_stock(session: AsyncSession, sale_id: uuid.UUID) -> PostgresStock:
@@ -317,6 +329,7 @@ async def read_postgres_stock(session: AsyncSession, sale_id: uuid.UUID) -> Post
             select(
                 Sale.tenant_id,
                 Sale.total_units,
+                Sale.status,
                 Inventory.available,
                 Inventory.held,
                 Inventory.sold,
@@ -337,6 +350,7 @@ async def read_postgres_stock(session: AsyncSession, sale_id: uuid.UUID) -> Post
         Counters(row.available, row.held, row.sold),
         Counters(left, row.promised_held, row.promised_sold),
         Counters(row.ledger_available, row.ledger_held, row.ledger_sold),
+        row.status,
     )
 
 

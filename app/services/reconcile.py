@@ -48,11 +48,13 @@ from app.services.drift import (
     as_dict,
     compare_counters,
     compare_reservations,
+    read_postgres_stock,
     read_promises,
     report,
 )
 from app.services.orders import late_reservation_id
 from app.services.stream import MOVES, lock_persister
+from app.strategies.base import InventoryStrategy
 from app.strategies.queries import change_sale_status, upsert_reservations
 from app.strategies.redis_lua import RedisLuaStrategy, row_for
 from app.strategies.redis_stock import Counters, Hold, HoldStatus, SaleStock
@@ -72,6 +74,7 @@ class Outcome(StrEnum):
     DISMISSED = "DISMISSED"  # the second look found nothing
     RESUMED = "RESUMED"  # paused by a reconciler that died; nothing was left to repair
     UNFINISHED = "UNFINISHED"  # Redis lost data again meanwhile; stays paused, try again
+    SKIPPED = "SKIPPED"  # the running strategy does not own this sale's stock
     BUSY = "BUSY"  # another reconciler has it
     UNAVAILABLE = "UNAVAILABLE"  # Redis does not answer; try again
 
@@ -154,6 +157,70 @@ async def resume(
     return resumed is not None
 
 
+async def reconcile_sale(
+    engine: AsyncEngine, strategy: InventoryStrategy, sale_id: uuid.UUID, *, thorough: bool = False
+) -> Outcome:
+    """Find drift and repair what may be repaired. `thorough`: compare every reservation in Redis
+    now, however recently that was done."""
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        async with session.begin():
+            epoch = await session.scalar(select(Sale.stock_epoch).where(Sale.id == sale_id))
+        if isinstance(strategy, RedisLuaStrategy) and epoch is not None:
+            return await reconcile_redis_sale(engine, strategy, sale_id, thorough=thorough)
+        if strategy.in_redis or epoch is not None:
+            return Outcome.SKIPPED
+        return await reconcile_postgres_sale(session, strategy, sale_id)
+
+
+# --- Stock in Postgres ---
+
+
+async def reconcile_postgres_sale(
+    session: AsyncSession, strategy: InventoryStrategy, sale_id: uuid.UUID
+) -> Outcome:
+    """The reservations are right, because they are what buyers were promised; the counters follow.
+    No pause is needed: every writer changes `inventory`, so its row lock stops them all."""
+    async with session.begin():
+        stock = await read_postgres_stock(session, sale_id)
+    if stock.drift is None and stock.fitting_status is None:
+        return Outcome.OK
+    async with session.begin():
+        if not strategy.loses_updates:
+            await session.execute(
+                select(Inventory.sale_id).where(Inventory.sale_id == sale_id).with_for_update()
+            )
+        stock = await read_postgres_stock(session, sale_id)
+        drift = stock.drift
+        if drift is not None and (strategy.loses_updates or drift.kind is DriftKind.OVERSOLD):
+            await report(session, sale_id, drift, DriftAction.REPORTED)
+            return Outcome.REPORTED
+        if drift is not None:
+            await set_counters(session, sale_id, stock.tenant_id, stock.promised)
+            await report(session, sale_id, drift, DriftAction.REPAIRED)
+    if strategy.loses_updates:
+        return Outcome.OK
+    status = await _repair_status(session, sale_id)
+    return Outcome.REPAIRED if drift is not None else status
+
+
+async def _repair_status(session: AsyncSession, sale_id: uuid.UUID) -> Outcome:
+    async with session.begin():
+        if (await read_postgres_stock(session, sale_id)).fitting_status is None:
+            return Outcome.OK
+    async with session.begin():
+        await session.execute(
+            select(Inventory.sale_id).where(Inventory.sale_id == sale_id).with_for_update()
+        )
+        stock = await read_postgres_stock(session, sale_id)
+        fits = stock.fitting_status
+        if fits is None:
+            return Outcome.OK
+        await change_sale_status(session, sale_id, SaleStatus(stock.sale_status), fits)
+        details = {"status": stock.sale_status, "should_be": fits, **as_dict(stock.counters)}
+        await report(session, sale_id, Drift(DriftKind.SALE_STATUS, details), DriftAction.REPAIRED)
+    return Outcome.REPAIRED
+
+
 # --- Stock in Redis ---
 
 
@@ -186,7 +253,7 @@ async def _reconcile(
         return Outcome.OK
     first = await _find_drift(session, strategy, sale_id, thorough)
     if first is None and sale.stock_paused_at is None:
-        return Outcome.OK
+        return await _repair_status(session, sale_id)
 
     epoch: uuid.UUID = sale.stock_epoch
     paused_at = await pause(session, sale_id, epoch)
