@@ -42,6 +42,7 @@ async def at_once(client: AsyncClient, url: str, headers: dict[str, str], n: int
 
 async def test_the_limit_is_exact_and_per_merchant(
     client: AsyncClient,
+    redis: Redis,
     sessionmaker: Sessions,
     make_sale: SaleFactory,
     monkeypatch: pytest.MonkeyPatch,
@@ -51,9 +52,10 @@ async def test_the_limit_is_exact_and_per_merchant(
     busy_key = await merchant_with_limit(sessionmaker, busy, 5)
     quiet_key = await merchant_with_limit(sessionmaker, quiet, 5)
 
-    began = time.monotonic()
+    seconds, micros = await redis.time()  # the clock that decides
     answers = await at_once(client, f"/v1/sales/{busy}", busy_key, 40)
-    took = time.monotonic() - began
+    seconds_after, micros_after = await redis.time()
+    took = seconds_after - seconds + (micros_after - micros) / 1e6
     codes = Counter(answer.status_code for answer in answers)
     assert set(codes) == {200, 429}
     assert 5 <= codes[200] <= 5 + took * 5 + 1

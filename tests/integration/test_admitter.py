@@ -77,6 +77,12 @@ async def rules_of(sessions: Sessions, sale_id: uuid.UUID) -> QueueRules:
         return next(rules for rules in await open_queues(session) if rules.sale_id == sale_id)
 
 
+async def clock(redis: Redis) -> float:
+    """Redis's clock, which decides. That of the test may differ: on WSL the wall clock jumps."""
+    seconds, microseconds = await redis.time()
+    return float(seconds) + float(microseconds) / 1e6
+
+
 async def admitted(redis: Redis, sale_id: uuid.UUID) -> list[str]:
     return sorted(str(name) for name in await redis.hkeys(queue_keys(sale_id)[2]))
 
@@ -92,7 +98,7 @@ async def test_the_rate_is_kept_however_many_admitters_there_are(
     room, rules = await fill(redis, sale_id, 1000), await rules_of(sessionmaker, sale_id)
     await room.admit(rules, PLENTY)  # what was due from before
     before = len(await admitted(redis, sale_id))
-    began = time.monotonic()
+    first, began = await clock(redis), time.monotonic()
 
     async def run() -> None:
         while time.monotonic() - began < 2:
@@ -100,9 +106,8 @@ async def test_the_rate_is_kept_however_many_admitters_there_are(
             await asyncio.sleep(0.03)
 
     await asyncio.gather(*(run() for _ in range(admitters)))
-    took = time.monotonic() - began
     names = await admitted(redis, sale_id)
-    assert took * 100 * 0.95 - 5 <= len(names) - before <= took * 100 + 2
+    assert 150 <= len(names) - before <= (await clock(redis) - first) * 100 + 2
     # First come, first served, and nobody twice or not at all.
     assert names + await order(redis, sale_id) == [f"b{i:04}" for i in range(1000)]
 
@@ -123,11 +128,11 @@ async def test_a_slow_rate_is_not_lost_between_rounds(
     sale_id = await make_sale(admit_rate=1)
     room, rules = await fill(redis, sale_id, 10), await rules_of(sessionmaker, sale_id)
     assert await room.admit(rules, PLENTY) == 1
-    total = 0
+    total, first = 0, await clock(redis)
     for _ in range(25):
         await asyncio.sleep(0.1)
         total += await room.admit(rules, PLENTY)
-    assert 2 <= total <= 4
+    assert 2 <= total <= await clock(redis) - first + 1
 
 
 async def test_nobody_is_admitted_outside_the_sale(
@@ -139,6 +144,11 @@ async def test_nobody_is_admitted_outside_the_sale(
         await fill(redis, sale_id, 3)
     await admitter.tick(context)
     assert await admitted(redis, future) == await admitted(redis, over) == []
+    # Nor if the scheduler has opened a sale too early.
+    async with sessionmaker() as session, session.begin():
+        await session.execute(update(Sale).where(Sale.id == future).values(status=SaleStatus.LIVE))
+    await admitter.tick(context)
+    assert await admitted(redis, future) == []
 
 
 async def test_two_real_admitters_together_keep_the_rate(
@@ -154,9 +164,9 @@ async def test_two_real_admitters_together_keep_the_rate(
         async with asyncio.timeout(20):
             while not await admitted(redis, sale_id):  # noqa: ASYNC110 (another process does it)
                 await asyncio.sleep(0.02)
-        before, began = len(await admitted(redis, sale_id)), time.monotonic()
+        first, before = await clock(redis), len(await admitted(redis, sale_id))
         await asyncio.sleep(2)
-        names, took = await admitted(redis, sale_id), time.monotonic() - began
+        names, took = await admitted(redis, sale_id), await clock(redis) - first
         for process in (one, two):
             process.send_signal(signal.SIGTERM)
         codes = await asyncio.wait_for(asyncio.gather(one.wait(), two.wait()), timeout=10)

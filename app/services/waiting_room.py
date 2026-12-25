@@ -36,8 +36,9 @@ logger = structlog.stdlib.get_logger(__name__)
 # No answer ever asks a buyer to wait longer than this for the next poll...
 LONGEST_POLL_S = 30.0
 SHORTEST_POLL_S = 2.0
-# ...so after this pause everybody whose place Redis has lost had the chance to bring it back.
-PAUSE_AFTER_LOSS = timedelta(seconds=LONGEST_POLL_S + 2)
+# ...so after this pause everybody whose place Redis has lost had the chance to bring it back. The
+# margin is for a clock that is corrected meanwhile: on a WSL laptop it jumped 1.3 s every 30 s.
+PAUSE_AFTER_LOSS = timedelta(seconds=LONGEST_POLL_S + 5)
 # While all units are taken, somebody near the front asks this often whether one came back.
 POLL_WITHOUT_STOCK_S = 5.0
 # From the admission, not from the poll that fetches the token.

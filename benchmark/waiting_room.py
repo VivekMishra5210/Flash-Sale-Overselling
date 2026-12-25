@@ -83,10 +83,10 @@ def share_of_buyers(
         await asyncio.sleep(max(0, start_at - time.time() - rng.uniform(5, 5 + join_s)))
         try:
             while time.time() < stop_at:
-                began = time.time()
+                began = time.monotonic()
                 status, ticket = await ask(connection, "join", "POST", queue, me)
                 if status == 201:
-                    seen.joins.append(time.time() - began)
+                    seen.joins.append(time.monotonic() - began)
                     break
                 await asyncio.sleep(1)
             else:
@@ -96,11 +96,11 @@ def share_of_buyers(
                 if time.time() + pause > stop_at:
                     return
                 await asyncio.sleep(pause)
-                began = time.time()
+                sent, began = time.time(), time.monotonic()
                 path = f"{queue}/{ticket['ticket_id']}"
                 status, answer = await ask(connection, "poll", "GET", path, me)
                 if status == 200:
-                    seen.polls.append((began - start_at, time.time() - began))
+                    seen.polls.append((sent - start_at, time.monotonic() - began))
                     ticket = answer
             if ticket["status"] != "ADMITTED":
                 return
@@ -108,21 +108,21 @@ def share_of_buyers(
             admitted = until - ADMISSION_VALID.total_seconds()
             seen.admitted.append(admitted - start_at)
             seen.waited_for_token.append(time.time() - admitted)
-            began = time.time()
+            began = time.monotonic()
             await ask(
                 connection, "reserve", "POST", f"/v1/sales/{sale_id}/reservations", me, body={},
                 headers={"Idempotency-Key": me, "X-Admission-Token": ticket["admission_token"]},
             )  # fmt: skip
-            seen.reserves.append(time.time() - began)
+            seen.reserves.append(time.monotonic() - began)
         finally:
             connection.close()
 
     async def run() -> None:
         await asyncio.gather(*(buyer(number) for number in range(first, first + buyers)))
 
-    cpu, began = time.process_time(), time.time()
+    cpu, began = time.process_time(), time.monotonic()
     asyncio.run(run())
-    seen.cpu = (time.process_time() - cpu) / (time.time() - began)
+    seen.cpu = (time.process_time() - cpu) / (time.monotonic() - began)
     return seen
 
 

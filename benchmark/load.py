@@ -49,7 +49,7 @@ def _share(url: str, sale_id: uuid.UUID, requests: int) -> tuple[list[Answer], f
     _barrier.wait(30)
     cpu = time.process_time()
     answers, seconds = asyncio.run(fire(url, sale_id, requests, 1))
-    ended = time.time()
+    ended = time.monotonic()  # the same clock in all processes, and it never jumps
     used = (time.process_time() - cpu) / seconds
     return [copies[0] for copies in answers], ended - seconds, ended, used
 

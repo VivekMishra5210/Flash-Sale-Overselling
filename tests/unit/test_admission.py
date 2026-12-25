@@ -58,6 +58,10 @@ def test_an_early_ticket_does_not_show_its_place(keys: AdmissionKeys) -> None:
     assert int(signature[:8], 16) / 2**32 != pytest.approx(keys.early_place(SALE, "c"), abs=1e-6)
 
 
+def test_every_purpose_has_a_key_of_its_own(keys: AdmissionKeys) -> None:
+    assert len({keys._places, keys._tickets, keys._tokens}) == 3
+
+
 # --- Tickets ---
 
 

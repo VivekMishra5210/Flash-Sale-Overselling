@@ -5,7 +5,7 @@
 -- KEYS: queue, waiting, admitted
 -- ARGV: customer_id, early_place, starts_at_ms, ends_at_ms, keep_until (s), max_waiting, pause_ms,
 --       place on the ticket ('' when joining)
--- Returns {outcome, ...}: ENDED | SOLD_OUT | FULL | EXPIRED (only with a ticket)
+-- Returns {outcome, ...}: ENDED | SOLD_OUT | FULL
 --   ADMITTED, now_us | WAITING, place
 local time = redis.call('TIME')
 local now_us = tonumber(time[1]) * 1000000 + tonumber(time[2])
@@ -25,9 +25,6 @@ if place then
   return {'WAITING', place}
 end
 local returning = ARGV[8] ~= ''
-if returning and admitted_until then
-  return {'EXPIRED'}  -- they had their turn; the ticket is used up
-end
 -- Not for a buyer who only comes back: that place was given already.
 if not returning and redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[6]) then
   return {'FULL'}

@@ -20,6 +20,7 @@ from sqlalchemy.orm import aliased
 
 from app.api import deps
 from app.config import Settings
+from app.core.errors import AppError
 from app.core.security import hash_api_key
 from app.db.merchant import (
     MERCHANT_TABLES,
@@ -31,6 +32,7 @@ from app.db.merchant import (
 from app.db.models import Base, Inventory, Order, Product, Reservation, Sale, SaleStatus, Tenant
 from app.db.session import create_engine, create_sessionmaker
 from app.main import create_app
+from app.services import sales
 from tests.conftest import SaleFactory
 from tests.routes import EVERY_ROUTE, MERCHANT
 
@@ -155,6 +157,26 @@ async def test_another_merchants_things_do_not_exist(
         own = await client.request(method, own_path, headers=a["headers"], **own_body)
         assert own.is_success, route
     assert await counts() == before
+
+
+async def test_an_api_key_limits_the_session_to_its_merchant(
+    client: AsyncClient, shops: dict[str, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A query that forgot its own filter must not see another merchant's sale."""
+
+    async def forgot(session: AsyncSession, _tenant: uuid.UUID, sale_id: uuid.UUID) -> Sale:
+        async with session.begin():
+            sale = await session.scalar(select(Sale).where(Sale.id == sale_id))
+        if sale is None:
+            raise AppError(code="SALE_NOT_FOUND", status=404, title="Sale not found")
+        return sale
+
+    monkeypatch.setattr(sales, "get_sale", forgot)
+    headers = shops["A"]["headers"]
+    own = await client.get(f"/v1/sales/{shops['A']['sale']}", headers=headers)
+    assert own.status_code == 200
+    other = await client.get(f"/v1/sales/{shops['B']['sale']}", headers=headers)
+    assert other.status_code == 404
 
 
 # --- The second net alone ---
