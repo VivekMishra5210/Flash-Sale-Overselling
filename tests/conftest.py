@@ -7,6 +7,7 @@ never touch seeded or benchmark data."""
 
 import asyncio
 import os
+import secrets
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -115,6 +116,13 @@ def settings(test_database_url: str) -> Settings:
 
 
 @pytest.fixture
+def with_queue(settings: Settings) -> Settings:
+    """Waiting rooms on, with a secret made for this test."""
+    secret = SecretStr(secrets.token_urlsafe(48))
+    return settings.model_copy(update={"waiting_rooms": True, "admission_secret": secret})
+
+
+@pytest.fixture
 async def client(settings: Settings) -> AsyncIterator[AsyncClient]:
     async with _running_client(settings) as c:
         yield c
@@ -154,8 +162,9 @@ class SaleFactory(Protocol):
         units: int = ...,
         per_customer_limit: int = ...,
         status: SaleStatus = ...,
-        starts_in_s: int = ...,
-        ends_in_s: int = ...,
+        starts_in_s: float = ...,
+        ends_in_s: float = ...,
+        admit_rate: int | None = ...,
     ) -> uuid.UUID: ...
 
 
@@ -168,8 +177,9 @@ def make_sale(sessionmaker: async_sessionmaker[AsyncSession]) -> SaleFactory:
         units: int = 10,
         per_customer_limit: int = 1,
         status: SaleStatus = SaleStatus.LIVE,
-        starts_in_s: int = -60,
-        ends_in_s: int = 3600,
+        starts_in_s: float = -60,
+        ends_in_s: float = 3600,
+        admit_rate: int | None = None,  # not None: with a waiting room
     ) -> uuid.UUID:
         tenant_id, product_id, sale_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
         now = datetime.now(UTC)
@@ -192,6 +202,8 @@ def make_sale(sessionmaker: async_sessionmaker[AsyncSession]) -> SaleFactory:
                     starts_at=now + timedelta(seconds=starts_in_s),
                     ends_at=now + timedelta(seconds=ends_in_s),
                     status=status,
+                    waiting_room_enabled=admit_rate is not None,
+                    admit_rate_per_sec=admit_rate,
                 )
             )
             await session.flush()

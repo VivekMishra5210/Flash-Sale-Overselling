@@ -20,8 +20,9 @@ from app.core.errors import AppError
 logger = structlog.stdlib.get_logger(__name__)
 
 _SCRIPT = (Path(__file__).parent.parent / "lua" / "rate_limit.lua").read_text()
-# Much less than Redis normally gets: a limit is not worth waiting for.
-TIMEOUT_S = 0.1
+# Less than Redis normally gets: a limit is not worth waiting for. But a busy API process can take
+# 100 ms just to notice the answer, and must not switch its limit off because of that.
+TIMEOUT_S = 0.5
 # After a failure Redis is not asked for this long, so a dead one does not slow every call.
 PAUSE_AFTER_FAILURE_S = 1.0
 

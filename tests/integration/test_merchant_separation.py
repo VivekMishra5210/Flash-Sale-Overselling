@@ -321,6 +321,6 @@ def test_only_workers_and_tools_see_every_merchant() -> None:
         # To find out whose sale, reservation or order it is.
         r"with all_merchants\(": {
             "app/services/checkout.py", "app/services/orders.py", "app/services/reservations.py",
-            "app/services/payments/webhooks.py",
+            "app/services/payments/webhooks.py", "app/services/waiting_room.py",
         },
     }  # fmt: skip

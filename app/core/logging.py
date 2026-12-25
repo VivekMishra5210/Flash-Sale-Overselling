@@ -31,6 +31,10 @@ _HANDLER_NAME = "flashguard"
 # traffic, failures are WARNING.
 _PROBE_PATHS = frozenset({"/healthz", "/readyz"})
 
+# The last part is a buyer's ticket: it proves a place in a queue, so it is not logged. Successful
+# polls are DEBUG too: there are thousands of them.
+_POLL_PATH = re.compile(r"(/v1/sales/[^/]+/queue/)[^/]+")
+
 logger = structlog.stdlib.get_logger(__name__)
 
 
@@ -88,9 +92,15 @@ def configure_logging(level: str, json_logs: bool) -> None:
 
 
 def _request_log_level(path: str, status: int) -> int:
-    if path not in _PROBE_PATHS:
-        return logging.INFO
-    return logging.DEBUG if status < 400 else logging.WARNING
+    if path in _PROBE_PATHS:
+        return logging.DEBUG if status < 400 else logging.WARNING
+    if status < 400 and _POLL_PATH.fullmatch(path):
+        return logging.DEBUG
+    return logging.INFO
+
+
+def _loggable(path: str) -> str:
+    return _POLL_PATH.sub(r"\1<ticket>", path)
 
 
 class RequestContextMiddleware:
@@ -140,7 +150,9 @@ class RequestContextMiddleware:
         try:
             await self.app(scope, receive, send_with_request_id)
         except Exception:
-            logger.exception("unhandled_error", method=scope["method"], path=scope["path"])
+            logger.exception(
+                "unhandled_error", method=scope["method"], path=_loggable(scope["path"])
+            )
             if response_started:
                 # Headers are already on the wire; nothing valid can be sent. Let the server
                 # close the connection.
@@ -152,7 +164,7 @@ class RequestContextMiddleware:
                 _request_log_level(scope["path"], status_code),
                 "http_request",
                 method=scope["method"],
-                path=scope["path"],
+                path=_loggable(scope["path"]),
                 status=status_code,
                 duration_ms=round((time.perf_counter() - start) * 1000, 2),
             )

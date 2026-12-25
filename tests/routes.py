@@ -14,6 +14,8 @@ MERCHANT = {
 }
 # The merchant is the one of the sale, reservation or order in the URL.
 BUYER = {
+    "POST /v1/sales/{sale_id}/queue",
+    "GET /v1/sales/{sale_id}/queue/{ticket_id}",
     "POST /v1/sales/{sale_id}/reservations",
     "DELETE /v1/reservations/{reservation_id}",
     "POST /v1/reservations/{reservation_id}/checkout",

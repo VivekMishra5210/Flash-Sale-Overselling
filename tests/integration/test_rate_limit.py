@@ -41,8 +41,12 @@ async def at_once(client: AsyncClient, url: str, headers: dict[str, str], n: int
 
 
 async def test_the_limit_is_exact_and_per_merchant(
-    client: AsyncClient, sessionmaker: Sessions, make_sale: SaleFactory
+    client: AsyncClient,
+    sessionmaker: Sessions,
+    make_sale: SaleFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(rate_limit, "TIMEOUT_S", 30)  # however slow this machine is
     busy, quiet = await make_sale(), await make_sale()
     busy_key = await merchant_with_limit(sessionmaker, busy, 5)
     quiet_key = await merchant_with_limit(sessionmaker, quiet, 5)
@@ -102,7 +106,7 @@ async def test_without_redis_every_call_is_let_through(
         began = time.monotonic()
         for _ in range(10):
             assert (await client.get(f"/v1/sales/{sale_id}", headers=key)).status_code == 200
-        assert time.monotonic() - began < 1  # not ten times the time limit
+        assert time.monotonic() - began < 2.5  # not ten times the time limit
 
 
 async def test_a_redis_that_does_not_answer_costs_little_time(
@@ -119,6 +123,7 @@ async def test_a_redis_that_does_not_answer_costs_little_time(
 
     monkeypatch.setattr(limiter, "_script", hangs)
     monkeypatch.setattr(rate_limit, "PAUSE_AFTER_FAILURE_S", 0.3)
+    monkeypatch.setattr(rate_limit, "TIMEOUT_S", 0.1)
     began = time.monotonic()
     for _ in range(20):
         await limiter.check(uuid.uuid4(), 1)

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 import structlog
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header, Path, Request
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -19,6 +19,7 @@ from app.db.merchant import allow_all_merchants, limit_to
 from app.db.models import Tenant
 from app.services.payments.base import PaymentProvider
 from app.services.rate_limit import RateLimiter
+from app.services.waiting_room import WaitingRoom
 from app.strategies.base import InventoryStrategy
 
 
@@ -32,6 +33,7 @@ class Resources:
     strategy: InventoryStrategy
     payments: PaymentProvider
     rate_limiter: RateLimiter
+    waiting_room: WaitingRoom
 
 
 def get_resources(request: Request) -> Resources:
@@ -63,6 +65,10 @@ def get_redis(resources: ResourcesDep) -> Redis:
 
 def get_strategy(resources: ResourcesDep) -> InventoryStrategy:
     return resources.strategy
+
+
+def get_waiting_room(resources: ResourcesDep) -> WaitingRoom:
+    return resources.waiting_room
 
 
 def get_payments(resources: ResourcesDep) -> PaymentProvider:
@@ -118,6 +124,8 @@ async def get_tenant_id(
 
 TenantIdDep = Annotated[uuid.UUID, Depends(get_tenant_id)]
 StrategyDep = Annotated[InventoryStrategy, Depends(get_strategy)]
+WaitingRoomDep = Annotated[WaitingRoom, Depends(get_waiting_room)]
+TicketIdPath = Annotated[str, Path(max_length=64)]
 PaymentsDep = Annotated[PaymentProvider, Depends(get_payments)]
 # The value ends up in logs and in the database, so only short, plain identifiers are accepted.
 CustomerIdDep = Annotated[str, Header(alias="X-Customer-Id", pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
