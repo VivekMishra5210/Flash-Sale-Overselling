@@ -12,7 +12,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Protocol
 
 import httpx
-from pydantic import BaseModel, Field, StrictInt, ValidationError
+from pydantic import BaseModel, Field, StrictInt, TypeAdapter, ValidationError
 
 ATTEMPTS = 2
 # Never needed here, so never stored. `card` contains the card holder's name.
@@ -65,6 +65,11 @@ class PaymentProvider(Protocol):
         so this is safe to repeat. Raises PaymentProviderError."""
         ...
 
+    async def captured_payments(self, provider_order_id: str) -> list[PaymentEvent]:
+        """Ask whether an order was paid, for when its webhook does not come. The answer is a claim
+        like a webhook and is handled by the same code. Raises PaymentProviderError."""
+        ...
+
     def parse_webhook(self, headers: Mapping[str, str], body: bytes) -> PaymentEvent | None:
         """Verify the signature over the raw bytes, then parse. None for events we do not use.
         Raises InvalidSignature or InvalidWebhook."""
@@ -85,6 +90,14 @@ class ProviderOrder(BaseModel):
     amount: Paise
     currency: Currency
     receipt: str | None
+
+
+class ProviderPayment(BaseModel):
+    id: PaymentId
+    order_id: str | None  # null for payments made without an order
+    amount: Paise
+    currency: Currency
+    status: str = ""
 
 
 class HttpProvider(PaymentProvider):
@@ -123,6 +136,38 @@ class HttpProvider(PaymentProvider):
         if (order.receipt, order.amount, order.currency) != (str(order_id), amount_paise, currency):
             raise PaymentProviderError(f"{self.name}: answered with a different order")
         return order.id
+
+    def _captured(self, items: Any, provider_order_id: str) -> list[PaymentEvent]:
+        """Of the payments of one order, those whose money we have. One that was refunded since is
+        not among them."""
+        try:
+            payments = TypeAdapter(list[ProviderPayment]).validate_python(items)
+        except ValidationError as exc:
+            raise PaymentProviderError(f"{self.name}: unexpected answer") from exc
+        if any(payment.order_id != provider_order_id for payment in payments):
+            raise PaymentProviderError(f"{self.name}: answered with a different order")
+        return [
+            PaymentEvent(
+                # Always the same id for a payment, so asking twice is like a repeated webhook.
+                event_id=f"asked:{payment.id}",
+                kind=EventKind.CAPTURED,
+                payment_id=payment.id,
+                provider_order_id=provider_order_id,
+                amount_paise=payment.amount,
+                currency=payment.currency,
+                payload={"asked": without_personal_data(item)},
+            )
+            for payment, item in zip(payments, items, strict=True)
+            if payment.status == "captured"
+        ]
+
+    def _json(self, response: httpx.Response) -> Any:
+        if response.status_code != 200:
+            raise PaymentProviderError(f"{self.name}: HTTP {response.status_code}")
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise PaymentProviderError(f"{self.name}: unexpected answer") from exc
 
     async def aclose(self) -> None:
         await self._client.aclose()

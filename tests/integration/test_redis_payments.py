@@ -41,6 +41,7 @@ class Shop:
     strategy: RedisLuaStrategy
     redis: Redis
     make_sale: SaleFactory
+    provider: FakeProvider
 
     async def sale(self, units: int = 1, per_customer_limit: int = 1) -> uuid.UUID:
         sale_id = await self.make_sale(units=units, per_customer_limit=per_customer_limit)
@@ -127,8 +128,9 @@ async def shop(
     redis_lua: RedisLuaStrategy,
 ) -> AsyncIterator[Shop]:
     chosen = settings.model_copy(update={"inventory_strategy": "redis_lua"})
-    async with client_factory(chosen, FakeProvider()) as client:
-        yield Shop(client, sessionmaker, redis_lua, redis, make_sale)
+    provider = FakeProvider()
+    async with client_factory(chosen, provider) as client:
+        yield Shop(client, sessionmaker, redis_lua, redis, make_sale, provider)
 
 
 @pytest.fixture

@@ -23,6 +23,7 @@ from app.strategies.redis_lua import RedisLuaStrategy
 from tests.concurrency.helpers import Sessions, attempt, hold, report_for, wait_until_blocked
 from tests.conftest import SaleFactory
 from tests.integration.test_redis_lua import warm
+from tests.payments import FakeProvider
 
 CORRECT = [AtomicStrategy(), PessimisticStrategy(), OptimisticStrategy(50, 5)]
 NAMES = [strategy.name for strategy in CORRECT]
@@ -83,7 +84,7 @@ async def test_damaged_counters_are_repaired_during_a_burst(
     await damage(sessionmaker, sale_id, available=20)  # 9 units forgotten
 
     async def reconcile_often() -> list[Outcome]:
-        return [await reconcile_sale(engine, strategy, sale_id) for _ in range(15)]
+        return [await reconcile_sale(engine, strategy, FakeProvider(), sale_id) for _ in range(15)]
 
     buyers = [attempt(sessionmaker, strategy, sale_id, f"c{i}") for i in range(60)]
     outcomes, *results = await asyncio.gather(reconcile_often(), *buyers)
@@ -120,7 +121,7 @@ async def test_a_reservation_that_is_being_written_is_counted_once(
     monkeypatch.setattr(strategy, "reserve", write_then_wait)
     buyer = asyncio.create_task(attempt(sessionmaker, strategy, sale_id, "a"))
     await wrote.wait()
-    repair = asyncio.create_task(reconcile_sale(engine, strategy, sale_id))
+    repair = asyncio.create_task(reconcile_sale(engine, strategy, FakeProvider(), sale_id))
     await wait_until_blocked(sessionmaker)
     go_on.set()
     assert await buyer == "RESERVED"
@@ -148,7 +149,7 @@ async def test_a_strategy_that_loses_updates_keeps_its_evidence(
     )
     assert not report.ok
     for _ in range(3):
-        assert await reconcile_sale(engine, strategy, sale_id) is Outcome.REPORTED
+        assert await reconcile_sale(engine, strategy, FakeProvider(), sale_id) is Outcome.REPORTED
     assert await everything(sessionmaker, sale_id) == before
     after = await report_for(sessionmaker, sale_id)
     assert (after.checks, after.snapshot) == (report.checks, report.snapshot)
@@ -163,7 +164,9 @@ async def test_an_oversold_sale_is_only_reported_whatever_runs(
     naive = NaiveStrategy(race_delay_ms=20)
     await asyncio.gather(*(attempt(sessionmaker, naive, sale_id, f"c{i}") for i in range(20)))
     before = await everything(sessionmaker, sale_id)
-    assert await reconcile_sale(engine, AtomicStrategy(), sale_id) is Outcome.REPORTED
+    assert (
+        await reconcile_sale(engine, AtomicStrategy(), FakeProvider(), sale_id) is Outcome.REPORTED
+    )
     assert await everything(sessionmaker, sale_id) == before
 
 
@@ -182,7 +185,7 @@ async def test_the_status_follows_the_stock_but_an_ended_sale_stays_ended(
     for status, expected in (("SOLD_OUT", "LIVE"), ("ENDED", "ENDED")):
         async with sessionmaker() as session, session.begin():
             await session.execute(update(Sale).where(Sale.id == sale_id).values(status=status))
-        await reconcile_sale(engine, strategy, sale_id)
+        await reconcile_sale(engine, strategy, FakeProvider(), sale_id)
         assert await sale_status(sessionmaker, sale_id) == expected
     assert await reported(sessionmaker, sale_id) == [("SALE_STATUS", "REPAIRED")]
 
@@ -194,5 +197,5 @@ async def test_a_sale_of_another_strategy_is_not_touched(
     await warm(sessionmaker, redis_lua, theirs)
     for sale_id in (ours, theirs):
         await damage(sessionmaker, sale_id, available=1)
-    assert await reconcile_sale(engine, AtomicStrategy(), theirs) is Outcome.SKIPPED
-    assert await reconcile_sale(engine, redis_lua, ours) is Outcome.SKIPPED
+    assert await reconcile_sale(engine, AtomicStrategy(), FakeProvider(), theirs) is Outcome.SKIPPED
+    assert await reconcile_sale(engine, redis_lua, FakeProvider(), ours) is Outcome.SKIPPED

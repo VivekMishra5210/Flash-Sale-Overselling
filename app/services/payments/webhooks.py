@@ -213,7 +213,7 @@ async def _apply_capture(
             await session.execute(
                 update(Order)
                 .where(Order.id == order.id)
-                .values(status=OrderStatus.PAID, reservation_id=reservation_id)
+                .values(status=OrderStatus.PAID, reservation_id=reservation_id, review_reason=None)
                 .execution_options(synchronize_session=False)
             )
             await add_order_event(
@@ -237,7 +237,7 @@ async def _apply_capture(
         await session.execute(
             update(Order)
             .where(Order.id == order.id)
-            .values(status=OrderStatus.REFUND_REQUIRED)
+            .values(status=OrderStatus.REFUND_REQUIRED, review_reason=None)
             .execution_options(synchronize_session=False)
         )
     await add_order_event(

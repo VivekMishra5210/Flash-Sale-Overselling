@@ -4,6 +4,7 @@
 
 POST /orders            create an order; the same receipt returns the same order
 POST /orders/{id}/pay   play the buyer: one payment attempt, reported by a signed webhook
+GET  /orders/{id}/payments   its payment attempts, for shops whose webhook did not arrive
 GET  /stats             what happened so far, for tests and the journey script
 
 Everything is in memory: a restart forgets all orders.
@@ -37,6 +38,7 @@ class MockSettings(BaseSettings):
     duplicate_rate: float = Field(default=0, ge=0, le=1)  # webhooks sent twice at once
     delay_rate: float = Field(default=0, ge=0, le=1)  # webhooks held back for `delay_ms`
     delay_ms: int = Field(default=0, ge=0)
+    lose_rate: float = Field(default=0, ge=0, le=1)  # webhooks that are never sent
     seed: int | None = None
 
 
@@ -67,6 +69,7 @@ class Stats(BaseModel):
     delayed_webhooks: int = 0
     redelivered_webhooks: int = 0  # sent again after a non-2xx answer
     undelivered_webhooks: int = 0  # given up
+    lost_webhooks: int = 0
     pending_webhooks: int = 0
 
 
@@ -77,10 +80,14 @@ class State:
     random: random.Random
     orders: dict[str, OrderOut] = field(default_factory=dict)
     by_receipt: dict[str, OrderOut] = field(default_factory=dict)
+    payments: dict[str, list[PaymentOut]] = field(default_factory=dict)  # by order id
     stats: Stats = field(default_factory=Stats)
     tasks: set[asyncio.Task[None]] = field(default_factory=set)
 
     def announce(self, payment: PaymentOut) -> None:
+        if self.settings.lose_rate and self.random.random() < self.settings.lose_rate:
+            self.stats.lost_webhooks += 1
+            return
         body = json.dumps(
             {"event": f"payment.{payment.status}", "payment": payment.model_dump()}
         ).encode()
@@ -172,8 +179,16 @@ def create_mock_app(
             status="failed" if failed else "captured",
         )
         (state.stats.failed if failed else state.stats.captured).append(payment.id)
+        state.payments.setdefault(order.id, []).append(payment)
         state.announce(payment)
         return payment
+
+    @app.get("/orders/{order_id}/payments")
+    async def payments(order_id: str) -> list[PaymentOut]:
+        if order_id not in state.orders:
+            raise HTTPException(404, "no such order")
+        await asyncio.sleep(chosen.latency_ms / 1000)
+        return state.payments.get(order_id, [])
 
     @app.get("/stats")
     async def stats() -> Stats:

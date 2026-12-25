@@ -60,11 +60,17 @@ class Settings(BaseSettings):
     payment_provider: ProviderName = "mock"
     # Per call; there are two attempts. Together they must stay far below the 30 s lease.
     payment_timeout_s: float = Field(default=5, gt=0, le=10)
+    # The reconciler asks the provider about unpaid orders whose hold has ended: how old the order
+    # must be, and how often it looks for such orders. Between two questions about one order the
+    # pause grows with the order's age.
+    payment_check_after_s: int = Field(default=60, ge=1, le=3600)
+    payment_check_interval_ms: int = Field(default=5000, ge=10, le=600_000)
     mock_payment_url: str = "http://localhost:8001"
     mock_webhook_secret: SecretStr = SecretStr("dev-mock-webhook-secret")
 
     # All three are required when PAYMENT_PROVIDER=razorpay. The key id is public: the buyer's
-    # browser needs it. The two secrets are only ever given to the api.
+    # browser needs it. The webhook secret is only given to the api, the key secret also to the
+    # reconciler.
     razorpay_key_id: str = ""
     razorpay_key_secret: SecretStr = SecretStr("")
     razorpay_webhook_secret: SecretStr = SecretStr("")

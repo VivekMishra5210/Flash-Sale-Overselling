@@ -37,6 +37,8 @@ from app.db.models import (
     LedgerEvent,
     Order,
     OrderStatus,
+    Reservation,
+    ReservationStatus,
     Sale,
     SaleStatus,
     StreamPosition,
@@ -53,6 +55,8 @@ from app.services.drift import (
     report,
 )
 from app.services.orders import late_reservation_id
+from app.services.payments.base import PaymentProvider
+from app.services.payments.polling import ask
 from app.services.stream import MOVES, lock_persister
 from app.strategies.base import InventoryStrategy
 from app.strategies.queries import change_sale_status, upsert_reservations
@@ -64,6 +68,7 @@ logger = structlog.stdlib.get_logger(__name__)
 # First half of the advisory lock; the sale is the second. PERSISTER_LOCK is a one-part lock, and
 # Postgres keeps the two kinds apart.
 RECONCILER_LOCK = 0x5245434F  # "RECO"
+PROVIDER_ANSWERS_WITHIN_S = 10  # all questions of one rebuild together
 ROWS_PER_INSERT = 1000  # a statement takes at most 32,767 parameters
 
 
@@ -158,7 +163,12 @@ async def resume(
 
 
 async def reconcile_sale(
-    engine: AsyncEngine, strategy: InventoryStrategy, sale_id: uuid.UUID, *, thorough: bool = False
+    engine: AsyncEngine,
+    strategy: InventoryStrategy,
+    provider: PaymentProvider,
+    sale_id: uuid.UUID,
+    *,
+    thorough: bool = False,
 ) -> Outcome:
     """Find drift and repair what may be repaired. `thorough`: compare every reservation in Redis
     now, however recently that was done."""
@@ -166,7 +176,9 @@ async def reconcile_sale(
         async with session.begin():
             epoch = await session.scalar(select(Sale.stock_epoch).where(Sale.id == sale_id))
         if isinstance(strategy, RedisLuaStrategy) and epoch is not None:
-            return await reconcile_redis_sale(engine, strategy, sale_id, thorough=thorough)
+            return await reconcile_redis_sale(
+                engine, strategy, provider, sale_id, thorough=thorough
+            )
         if strategy.in_redis or epoch is not None:
             return Outcome.SKIPPED
         return await reconcile_postgres_sale(session, strategy, sale_id)
@@ -225,15 +237,19 @@ async def _repair_status(session: AsyncSession, sale_id: uuid.UUID) -> Outcome:
 
 
 async def reconcile_redis_sale(
-    engine: AsyncEngine, strategy: RedisLuaStrategy, sale_id: uuid.UUID, *, thorough: bool = False
+    engine: AsyncEngine,
+    strategy: RedisLuaStrategy,
+    provider: PaymentProvider,
+    sale_id: uuid.UUID,
+    *,
+    thorough: bool = False,
 ) -> Outcome:
-    """`thorough`: compare every reservation now, however recently that was done."""
     async with only_reconciler(engine, sale_id) as session:
         if session is None:
             return Outcome.BUSY
         try:
             await strategy.check_settings()
-            return await _reconcile(session, strategy, sale_id, thorough)
+            return await _reconcile(session, strategy, provider, sale_id, thorough)
         except (RedisError, UnsafeRedisSettings) as exc:
             # Nothing can be sold without Redis either. If the sale is paused, it stays so.
             logger.error("reconcile_without_redis", sale_id=str(sale_id), error=repr(exc))
@@ -241,7 +257,11 @@ async def reconcile_redis_sale(
 
 
 async def _reconcile(
-    session: AsyncSession, strategy: RedisLuaStrategy, sale_id: uuid.UUID, thorough: bool
+    session: AsyncSession,
+    strategy: RedisLuaStrategy,
+    provider: PaymentProvider,
+    sale_id: uuid.UUID,
+    thorough: bool,
 ) -> Outcome:
     async with session.begin():
         sale = (
@@ -262,7 +282,8 @@ async def _reconcile(
     # Only now does everything stand still. What looked wrong before may be right after all.
     drift = await _find_drift(session, strategy, sale_id, thorough=True)
     if drift is not None:
-        rebuilt = await _rebuild(session, strategy, sale_id, epoch, paused_at, drift)
+        paid = await _paid_holds(session, strategy, provider, sale_id, epoch)
+        rebuilt = await _rebuild(session, strategy, sale_id, epoch, paused_at, drift, paid)
         if isinstance(rebuilt, Outcome):
             return rebuilt
         epoch = rebuilt
@@ -301,10 +322,11 @@ def _plan(
     epoch: uuid.UUID,
     sale_id: uuid.UUID,
     promises: Sequence[tuple[Promise, HoldStatus | None]],
+    paid: set[uuid.UUID],
     now: datetime,
 ) -> _Plan:
-    """`promises`: with what Redis still knows about each. `now`: by the clock of Redis, which also
-    set the deadlines."""
+    """`promises`: with what Redis still knows about each. `paid`: holds whose money the provider
+    has. `now`: by the clock of Redis, which also set the deadlines."""
     holds = [
         Hold(
             id=promise.id,
@@ -318,11 +340,26 @@ def _plan(
         )
         for promise, in_redis in promises
     ]
+    left = total_units - sum(hold.quantity for hold in holds if hold.status in _TAKES_UNITS)
+    for number, (hold, (promise, in_redis)) in enumerate(zip(holds, promises, strict=True)):
+        if hold.id not in paid or promise.fixed_status is not None:
+            continue
+        if hold.status is HoldStatus.EXPIRED and in_redis is not HoldStatus.EXPIRED:
+            # Overdue, and nobody knows whether Redis had sold it in time. In favour of the buyer,
+            # unless somebody else has the units: then this is a late payment.
+            if hold.quantity > left:
+                continue
+            left -= hold.quantity
+        elif hold.status is not HoldStatus.HELD:
+            continue
+        holds[number] = replace(hold, status=HoldStatus.SOLD)
     held, sold = (
-        sum(hold.quantity for hold in holds if hold.status is status)
-        for status in (HoldStatus.HELD, HoldStatus.SOLD)
+        sum(hold.quantity for hold in holds if hold.status is status) for status in _TAKES_UNITS
     )
-    return _Plan(holds, Counters(total_units - held - sold, held, sold))
+    return _Plan(holds, Counters(left, held, sold))
+
+
+_TAKES_UNITS = (HoldStatus.HELD, HoldStatus.SOLD)
 
 
 def _how_it_ends(promise: Promise, in_redis: HoldStatus | None, now: datetime) -> HoldStatus:
@@ -335,6 +372,53 @@ def _how_it_ends(promise: Promise, in_redis: HoldStatus | None, now: datetime) -
     return HoldStatus.HELD if promise.expires_at > now else HoldStatus.EXPIRED
 
 
+async def _paid_holds(
+    session: AsyncSession,
+    strategy: RedisLuaStrategy,
+    provider: PaymentProvider,
+    sale_id: uuid.UUID,
+    epoch: uuid.UUID,
+) -> set[uuid.UUID]:
+    """Holds that were paid, as only the provider may still know: Redis sold them, lost that, and
+    Postgres never committed it. No transaction is open while we ask, and the sale is paused, so the
+    time is limited. What is not answered counts as unpaid; the order is asked about again later."""
+    async with session.begin():
+        orders = (
+            await session.execute(
+                select(
+                    Order.reservation_id,
+                    Order.provider_order_id,
+                    Order.amount_paise,
+                    Order.currency,
+                )
+                .join(Reservation, Reservation.id == Order.reservation_id)
+                .where(
+                    Order.sale_id == sale_id,
+                    Order.status.in_([OrderStatus.PENDING_PAYMENT, OrderStatus.FAILED]),
+                    Order.provider == provider.name,
+                    Order.provider_order_id.is_not(None),
+                    Reservation.status == ReservationStatus.HELD,
+                )
+            )
+        ).all()
+    known = await strategy.stock.statuses_in(epoch, [order.reservation_id for order in orders])
+    unclear = {
+        order.provider_order_id: order
+        for order, status in zip(orders, known, strict=True)
+        if status in (None, HoldStatus.HELD)
+    }
+    answers = await ask(provider, list(unclear), within_s=PROVIDER_ANSWERS_WITHIN_S)
+    if silent := sum(answer is None for answer in answers.values()):
+        logger.warning("rebuild_without_provider", sale_id=str(sale_id), orders=silent)
+    return {
+        unclear[id_].reservation_id
+        for id_, payments in answers.items()
+        for payment in payments or []
+        if (payment.amount_paise, payment.currency)
+        == (unclear[id_].amount_paise, unclear[id_].currency)
+    }
+
+
 async def _rebuild(
     session: AsyncSession,
     strategy: RedisLuaStrategy,
@@ -342,6 +426,7 @@ async def _rebuild(
     old_epoch: uuid.UUID,
     paused_at: datetime,
     drift: Drift,
+    paid: set[uuid.UUID],
 ) -> uuid.UUID | Outcome:
     """Returns the new epoch. The sale stays paused."""
     new_epoch = uuid.uuid4()
@@ -359,7 +444,9 @@ async def _rebuild(
         if sale is None:
             return Outcome.BUSY
         promises = await _promises_with_redis(session, strategy, sale_id, old_epoch)
-        plan = _plan(sale.total_units, new_epoch, sale_id, promises, await strategy.stock.now())
+        plan = _plan(
+            sale.total_units, new_epoch, sale_id, promises, paid, await strategy.stock.now()
+        )
         if plan.counters.available < 0:
             # Stays paused. Unpaid holds run out, which may make room; otherwise a person decides.
             details = {"units": -plan.counters.available, "promised": as_dict(plan.counters)}

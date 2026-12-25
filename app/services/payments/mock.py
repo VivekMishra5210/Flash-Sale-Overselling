@@ -3,6 +3,7 @@
 import json
 import uuid
 from collections.abc import Mapping
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -52,6 +53,10 @@ class MockProvider(HttpProvider):
             json={"amount": amount_paise, "currency": currency, "receipt": str(order_id)},
         )
         return self._order_id(response, order_id, amount_paise, currency)
+
+    async def captured_payments(self, provider_order_id: str) -> list[PaymentEvent]:
+        response = await self._send("GET", f"/orders/{quote(provider_order_id, safe='')}/payments")
+        return self._captured(self._json(response), provider_order_id)
 
     def parse_webhook(self, headers: Mapping[str, str], body: bytes) -> PaymentEvent | None:
         expected = hmac_sha256_hex(self._webhook_secret, body)

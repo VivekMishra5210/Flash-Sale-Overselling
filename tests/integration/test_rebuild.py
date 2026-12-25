@@ -5,7 +5,7 @@ import contextlib
 import random
 import uuid
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
@@ -38,7 +38,7 @@ from tests.integration.test_redis_payments import (  # noqa: F401  (fixtures)
     crash_before_commit,
     shop,
 )
-from tests.payments import order_state, send_webhook
+from tests.payments import captured, order_state, send_webhook
 
 Reconcile = Callable[..., Any]
 
@@ -51,9 +51,13 @@ async def engine(settings: Settings) -> AsyncIterator[AsyncEngine]:
 
 
 @pytest.fixture
-def repair(engine: AsyncEngine, redis_lua: RedisLuaStrategy) -> Reconcile:
+def repair(
+    engine: AsyncEngine,
+    redis_lua: RedisLuaStrategy,
+    shop: Shop,  # noqa: F811
+) -> Reconcile:
     async def run(sale_id: uuid.UUID) -> Outcome:
-        return await reconcile_redis_sale(engine, redis_lua, sale_id, thorough=True)
+        return await reconcile_redis_sale(engine, redis_lua, shop.provider, sale_id, thorough=True)
 
     return run
 
@@ -530,3 +534,58 @@ async def test_redis_wiped_again_and_again_during_a_busy_sale(
     assert report.snapshot.sold == len(paid)
     repaired = await reports(shop.sessions, sale_id)
     assert repaired.count(("STOCK_MISSING", "REPAIRED")) >= 3
+
+
+@pytest.mark.parametrize("case", ["in time", "overdue", "overdue and sold out", "wrong amount"])
+async def test_the_provider_is_asked_what_was_paid(
+    shop: Shop,  # noqa: F811
+    repair: Reconcile,
+    crash_before_commit: Callable[[], None],  # noqa: F811
+    case: str,
+) -> None:
+    """Redis sold the unit and lost that, Postgres did not commit. Only the provider knows."""
+    sale_id = await shop.sale(units=2)
+    hold_id, order = await shop.order(sale_id)
+    payment = captured(order)
+    crash_before_commit()
+    assert await send_webhook(shop.client, order, payment_id=payment.payment_id) >= 500
+    if case.startswith("overdue"):
+        await shop.let_hold_run_out(hold_id)
+    if case == "overdue and sold out":
+        for buyer in ("b", "c"):  # as if the unit had come back and been sold again
+            epoch = await epoch_of(shop.sessions, sale_id)
+            await shop.redis.hset(f"fg:{epoch}:sale", mapping={"available": 1, "sold_out": 0})
+            await shop.hold(sale_id, buyer)
+    if case == "wrong amount":
+        payment = replace(payment, amount_paise=1)
+    shop.provider.paid[order] = [payment]
+    await shop.redis.flushdb()
+    assert await repair(sale_id) is Outcome.REPAIRED
+    assert shop.provider.asked == [order]
+    found = await state(shop.sessions, shop.strategy, sale_id)
+    assert (found.available, found.held, found.sold) == {
+        "in time": (1, 0, 1),
+        "overdue": (1, 0, 1),
+        "overdue and sold out": (0, 2, 0),
+        "wrong amount": (1, 1, 0),
+    }[case]
+    assert await send_webhook(shop.client, order, payment_id=payment.payment_id) == 204
+    expected = "REFUND_REQUIRED" if case == "overdue and sold out" else "PAID"
+    assert (await order_state(shop.sessions, order)).order == expected
+    await shop.run_workers(sale_id)
+    assert (await report_for(shop.sessions, sale_id)).ok
+
+
+async def test_a_silent_provider_does_not_keep_the_sale_paused(
+    shop: Shop,  # noqa: F811
+    repair: Reconcile,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sale_id = await shop.sale(units=2)
+    await shop.order(sale_id)
+    shop.provider.during = asyncio.Event().wait  # never answers
+    monkeypatch.setattr(reconcile, "PROVIDER_ANSWERS_WITHIN_S", 0.1)
+    await shop.redis.flushdb()
+    async with asyncio.timeout(5):
+        assert await repair(sale_id) is Outcome.REPAIRED
+    assert (await state(shop.sessions, shop.strategy, sale_id)).held == 1
