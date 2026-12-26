@@ -6,7 +6,7 @@ PROMETHEUS := prom/prometheus:v3.17.0
 # Runs of the concurrency suite in `make test-concurrency`.
 REPEAT ?= 20
 
-.PHONY: help up scale observe down logs migrate seed burst bench bench-all chaos test test-concurrency lint fmt typecheck test-alerts scan-secrets
+.PHONY: help up scale observe down logs migrate seed burst bench bench-all report proof chaos test test-concurrency lint fmt typecheck test-alerts scan-secrets
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -45,6 +45,13 @@ bench:  ## One quick round of S1, not for the report; ARGS="--only S4 --strategi
 
 bench-all:  ## All scenarios, three rounds, about two hours; leave the computer alone. ARGS="--resume FILE"
 	uv run python -m benchmark.run_all $(ARGS)
+
+report:  ## Write docs/benchmarks.md and the README table from the newest complete result
+	uv run python -m benchmark.report
+
+# Needs `make up migrate`. The last step must fail, or the check itself is worthless.
+proof:  ## Four correct strategies sell exactly 20 units to 300 buyers; naive must be caught
+	uv run python -m benchmark.proof
 
 # A stack of its own (project flashguard-chaos, ports from 15432 up); the dev stack is not touched.
 chaos:  ## Break things during sales and check that all recovers; ARGS="C1 C1b --strategy redis_lua --repeat 3"

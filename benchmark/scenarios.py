@@ -31,6 +31,7 @@ from benchmark.scale import until_ready
 HOST = "127.0.0.1"
 ALL = ("naive", "local_lock", "pessimistic", "atomic", "optimistic", "redis_lua")
 CORRECT = ("pessimistic", "atomic", "optimistic", "redis_lua")
+ROUNDS = 3
 CLIENT_PROCESSES = 4
 FURTHER_APIS = ("api_b", "api_c")
 # The settings a new checkout has, written down so that nobody's shell or .env can change them.

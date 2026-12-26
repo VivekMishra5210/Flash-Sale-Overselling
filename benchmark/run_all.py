@@ -36,6 +36,7 @@ from benchmark.scenarios import (
     ALL,
     CLIENT_PROCESSES,
     HOST,
+    ROUNDS,
     S1,
     S2,
     SCENARIOS,
@@ -49,7 +50,6 @@ from benchmark.scenarios import (
 )
 
 FORMAT = 1
-ROUNDS = 3
 QUIET_BELOW, QUIET_FOR_S, PATIENCE_S = 0.10, 5, 300
 RESULTS = REPOSITORY / "benchmark" / "results"
 BEFORE_YOU_START = """\

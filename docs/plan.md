@@ -472,10 +472,13 @@ flashguard/
 │   ├── locustfile.py           # full buyer journey
 │   ├── scenarios.py            # scenario definitions (Section 12)
 │   ├── run_all.py              # runs every strategy × scenario
+│   ├── rules.py                # when a run is rejected
+│   ├── machine.py              # clock, power, CPU use by others
+│   ├── proof.py                # CI: correct strategies pass, naive is caught
 │   ├── invariant.py
 │   ├── chaos.py                # docker-based fault injection
 │   ├── report.py               # generates docs/benchmarks.md from results
-│   └── results/                # generated CSV/JSON (one sample committed)
+│   └── results/                # generated CSV/JSON (committed)
 ├── tests/
 │   ├── conftest.py
 │   ├── unit/
@@ -484,7 +487,7 @@ flashguard/
 ├── infra/
 │   ├── nginx/nginx.conf
 │   ├── prometheus/prometheus.yml
-│   └── grafana/                # provisioning + dashboards/flash-sale.json
+│   └── grafana/                # provisioning + dashboards/flashguard.json
 ├── scripts/
 │   └── seed.py
 └── docs/
@@ -495,7 +498,7 @@ flashguard/
 ```
 
 Makefile targets (minimum): `up`, `down`, `logs`, `migrate`, `seed`, `test`, `test-concurrency`,
-`lint`, `fmt`, `typecheck`, `burst`, `bench`, `bench-all`, `chaos`, `report`.
+`lint`, `fmt`, `typecheck`, `burst`, `bench`, `bench-all`, `chaos`, `report`, `observe`, `proof`.
 
 ---
 

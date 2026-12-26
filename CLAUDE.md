@@ -42,7 +42,8 @@ Dev: WSL2 + Docker Desktop (WSL backend), repo inside the WSL filesystem. Uvicor
 | Burst (real; needs `make up migrate seed`; resets the demo sale) | `make burst` · `make burst STRATEGY=redis_lua` (restarts api and workers with it) · `make burst ARGS="--requests 500"` |
 | Check a sale's invariants from Postgres, and from Redis if it owns the stock (real) | `uv run python -m benchmark.invariant [SALE_ID]` |
 | Dashboard on http://localhost:3000, Prometheus on 9090 (real) | `make observe` · `make test-alerts` |
-| Benchmarks (Phase 9) | `make bench` · `make bench-all` · `make report` (writes `docs/benchmarks.md`) |
+| One quick round / all 54 runs, about two hours, nothing else may run / write `docs/benchmarks.md` and the README table (real; own stack) | `make bench` · `make bench-all` (`ARGS="--resume FILE"`) · `make report` |
+| What CI proves: correct strategies sell exactly 20 units, `naive` is caught (real; needs `make up migrate`) | `make proof` |
 | Chaos (real; own Compose project and ports, needs no `make up`) | `make chaos` · `make chaos ARGS="C1b --strategy redis_lua --repeat 3"` |
 | Three API containers behind nginx, port 8080 (real) | `make scale` |
 | Waiting rooms (real; off by default) | `WAITING_ROOMS=on` and `ADMISSION_SECRET` in `.env`, see `.env.example` |
@@ -70,7 +71,7 @@ Every worker is a **separate process/container**, never a thread in the API.
 - `workers/`: sale_scheduler, admitter, expiry_worker, stream_persister, outbox_relay, reconciler (+ `common.py` run loop)
 - `mock_payment/`: separate FastAPI service (port 8001) with latency/failure/duplicate/delayed-webhook knobs (`MOCK_*` env);
   imports nothing from `app/`
-- `benchmark/`: burst, locustfile, scenarios, run_all, invariant, chaos (`chaos_stack.py`: the only code that may touch its containers), scale, waiting_room, load (several client processes), report, `results/`
+- `benchmark/`: burst, locustfile, scenarios, run_all, rules (when a run is rejected), machine (clock, power, CPU), proof (CI), invariant, chaos (`chaos_stack.py`: the only code that may touch its containers), scale, waiting_room, load (several client processes), report, `results/`
 - `tests/`: `unit/`, `concurrency/`, `integration/`
 - `migrations/`: Alembic · `infra/`: nginx, prometheus, grafana · `scripts/seed.py`
 - `docs/`: `plan.md`, `architecture.md`, `benchmarks.md` (generated), `decisions/` (ADRs)

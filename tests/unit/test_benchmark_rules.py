@@ -26,6 +26,7 @@ from benchmark.rules import Evidence, rejections
 from benchmark.run_all import Bench, Record, order_of
 from benchmark.scenarios import (
     ALL,
+    ROUNDS,
     S1,
     S2,
     SCENARIOS,
@@ -255,7 +256,7 @@ def test_every_strategy_has_every_place_in_the_order() -> None:
 
 def test_a_full_measurement_has_54_runs() -> None:
     cells = sum(len(scenario.strategies) for scenario in SCENARIOS.values())
-    assert cells * run_all.ROUNDS == 54
+    assert cells * ROUNDS == 54
 
 
 def test_uncommitted_changes_stop_a_full_run(monkeypatch: pytest.MonkeyPatch) -> None:
