@@ -25,6 +25,7 @@ from app.core.errors import install_error_handlers
 from app.core.logging import RequestContextMiddleware, configure_logging
 from app.db.redis import create_redis
 from app.db.session import create_engine, create_health_engine, create_sessionmaker
+from app.observability.metrics import PoolUse, serving
 from app.services.payments.base import PaymentProvider
 from app.services.payments.factory import create_provider
 from app.services.rate_limit import RateLimiter
@@ -60,6 +61,7 @@ def create_app(
         strategy = create_strategy(settings, redis)
         waiting_room = create_waiting_room(settings, redis)
         await strategy.start()
+        pool_use = PoolUse(engine, settings.db_pool_size)
         app.state.resources = Resources(
             settings=settings,
             engine=engine,
@@ -80,7 +82,8 @@ def create_app(
             naive_race_delay_ms=settings.naive_race_delay_ms,
         )
         try:
-            yield
+            with serving(settings.metrics_port, pool_use):
+                yield
         finally:
             await provider.aclose()
             await redis.aclose()

@@ -1,10 +1,12 @@
 # Run from WSL at the repo root. More targets arrive with later phases.
 COMPOSE := docker compose --profile core
 
+PROMETHEUS := prom/prometheus:v3.17.0
+
 # Runs of the concurrency suite in `make test-concurrency`.
 REPEAT ?= 20
 
-.PHONY: help up scale down logs migrate seed burst chaos test test-concurrency lint fmt typecheck scan-secrets
+.PHONY: help up scale observe down logs migrate seed burst chaos test test-concurrency lint fmt typecheck test-alerts scan-secrets
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -12,13 +14,16 @@ help:  ## List targets
 up:  ## Build and start postgres, redis, api and workers; wait until healthy
 	$(COMPOSE) up -d --build --wait
 
-# Every API container may open 21 Postgres connections: three and the workers together 70 of 97.
+# Every API container may open 21 Postgres connections: three and the workers together 71 of 97.
 scale:  ## Like `up`, with three API containers behind nginx on port 8080
 	MOCK_WEBHOOK_URL=http://nginx:8080/v1/webhooks/payments/mock \
 		$(COMPOSE) --profile scale up -d --build --wait
 
+observe:  ## Like `up`, with the dashboard on http://localhost:3000 and Prometheus on port 9090
+	$(COMPOSE) --profile observability up -d --build --wait
+
 down:  ## Stop the stack (data volume kept)
-	$(COMPOSE) --profile scale down
+	$(COMPOSE) --profile scale --profile observability down
 
 logs:  ## Follow logs of all services
 	$(COMPOSE) logs -f --tail=200
@@ -53,6 +58,12 @@ lint:  ## Lint and check formatting
 fmt:  ## Auto-format and apply safe lint fixes
 	uv run ruff format .
 	uv run ruff check --fix .
+
+test-alerts:  ## Check the Prometheus configuration and test the alert rules (needs Docker)
+	docker run --rm -v ./infra/prometheus:/rules:ro --entrypoint promtool $(PROMETHEUS) \
+		check config /rules/prometheus.yml
+	docker run --rm -v ./infra/prometheus:/rules:ro --entrypoint promtool $(PROMETHEUS) \
+		test rules /rules/alerts_test.yml
 
 typecheck:  ## mypy (strict on app/)
 	uv run mypy

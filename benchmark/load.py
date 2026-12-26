@@ -92,7 +92,7 @@ class Connection:
             writer.write(message)
             head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1").lower().split("\r\n")
             fields = dict(line.split(": ", 1) for line in head[1:] if ": " in line)
-            answer = await reader.readexactly(int(fields["content-length"]))
+            answer = await reader.readexactly(int(fields.get("content-length", 0)))
         except BaseException:
             self.close()
             raise

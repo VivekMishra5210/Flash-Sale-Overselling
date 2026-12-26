@@ -1,14 +1,16 @@
 """Looks for differences between Redis, Postgres and the payment provider, and repairs what may be
 repaired (ADR-0006). Run with: python -m workers.reconciler
 
-Two loops, so that a slow provider does not delay the stock. Safe to run several times: one works on
-a sale at a time, and an order is asked about by one.
+Two loops, so that a slow provider does not delay the stock, and a third that only reports. Safe to
+run several times: one works on a sale at a time, and an order is asked about by one.
 """
 
 from datetime import timedelta
 
 import structlog
 
+from app.observability.metrics import SystemState
+from app.services.overview import read_overview
 from app.services.payments.polling import AT_ONCE, ask_about_unpaid_orders
 from app.services.reconcile import Outcome, reconcile_sale, sales_to_reconcile
 from app.strategies.redis_lua import RedisLuaStrategy
@@ -60,11 +62,21 @@ async def ask_provider(context: WorkerContext) -> None:
             logger.info("provider_asked", orders=asked)
 
 
+async def measure(context: WorkerContext) -> None:
+    """For the dashboard: the state of the whole system. A loop of its own, so that it neither waits
+    for a rebuild nor delays one."""
+    assert context.system is not None
+    async with context.sessionmaker() as session:
+        context.system.latest = await read_overview(session, context.redis)
+
+
 if __name__ == "__main__":
     main(
         "reconciler",
         (tick, lambda settings: settings.reconcile_interval_ms),
         (ask_provider, lambda settings: settings.payment_check_interval_ms),
-        connections=2,
+        (measure, lambda settings: settings.metrics_interval_ms),
+        connections=3,
         asks_provider=True,
+        system=SystemState(),
     )

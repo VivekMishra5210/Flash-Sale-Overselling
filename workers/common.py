@@ -18,6 +18,16 @@ from app.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.redis import create_redis
 from app.db.session import create_engine, create_sessionmaker
+from app.observability.metrics import (
+    LOOP_FAILURES,
+    LOOP_INTERVAL,
+    LOOP_SECONDS,
+    LOOP_SUCCESS,
+    PoolUse,
+    SystemState,
+    serving,
+    timed,
+)
 from app.services.payments.base import PaymentProvider
 from app.services.payments.factory import create_provider
 from app.strategies.base import InventoryStrategy
@@ -37,6 +47,7 @@ class WorkerContext:
     redis: Redis
     engine: AsyncEngine
     payments: PaymentProvider | None = None  # only for a worker that asks for it
+    system: SystemState | None = None  # only for the worker that reports it
 
 
 Tick = Callable[[WorkerContext], Awaitable[None]]
@@ -46,12 +57,19 @@ Job = tuple[Tick, Callable[[Settings], int]]
 
 async def run_loop(context: WorkerContext, tick: Tick, interval_s: float) -> None:
     failures = 0
+    name = tick.__name__
+    LOOP_INTERVAL.labels(name).set(interval_s)
+    LOOP_FAILURES.labels(name)  # exists from the start, with 0
+    LOOP_SUCCESS.labels(name).set_to_current_time()  # so one that never succeeds is noticed too
     while not context.stop.is_set():
         try:
-            await tick(context)
+            with timed(LOOP_SECONDS.labels(name)):
+                await tick(context)
             failures = 0
+            LOOP_SUCCESS.labels(name).set_to_current_time()
         except Exception:
             failures += 1
+            LOOP_FAILURES.labels(name).inc()
             logger.exception("tick_failed", consecutive_failures=failures)
         pause = interval_s if failures == 0 else min(interval_s * 2**failures, MAX_RETRY_PAUSE_S)
         try:
@@ -68,7 +86,13 @@ async def run_jobs(context: WorkerContext, jobs: Sequence[Job]) -> None:
             group.create_task(run_loop(context, tick, interval_ms(context.settings) / 1000))
 
 
-async def _run(name: str, jobs: Sequence[Job], connections: int, asks_provider: bool) -> None:
+async def _run(
+    name: str,
+    jobs: Sequence[Job],
+    connections: int,
+    asks_provider: bool,
+    system: SystemState | None,
+) -> None:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
     structlog.contextvars.bind_contextvars(worker=name)
@@ -89,11 +113,14 @@ async def _run(name: str, jobs: Sequence[Job], connections: int, asks_provider: 
         redis,
         engine,
         payments,
+        system,
     )
+    collectors = [PoolUse(engine, connections), *([system] if system else [])]
     logger.info("startup", strategy=settings.inventory_strategy)
     try:
         await strategy.start()
-        await run_jobs(context, jobs)
+        with serving(settings.metrics_port, *collectors):
+            await run_jobs(context, jobs)
     finally:
         if payments is not None:
             await payments.aclose()
@@ -102,6 +129,12 @@ async def _run(name: str, jobs: Sequence[Job], connections: int, asks_provider: 
         logger.info("shutdown")
 
 
-def main(name: str, *jobs: Job, connections: int = 1, asks_provider: bool = False) -> None:
+def main(
+    name: str,
+    *jobs: Job,
+    connections: int = 1,
+    asks_provider: bool = False,
+    system: SystemState | None = None,
+) -> None:
     """`connections`: transactions at the same time, over all jobs."""
-    asyncio.run(_run(name, jobs, connections, asks_provider))
+    asyncio.run(_run(name, jobs, connections, asks_provider, system))

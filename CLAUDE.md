@@ -41,6 +41,7 @@ Dev: WSL2 + Docker Desktop (WSL backend), repo inside the WSL filesystem. Uvicor
 | Lint / format / types (real) | `make lint` · `make fmt` · `make typecheck` |
 | Burst (real; needs `make up migrate seed`; resets the demo sale) | `make burst` · `make burst STRATEGY=redis_lua` (restarts api and workers with it) · `make burst ARGS="--requests 500"` |
 | Check a sale's invariants from Postgres, and from Redis if it owns the stock (real) | `uv run python -m benchmark.invariant [SALE_ID]` |
+| Dashboard on http://localhost:3000, Prometheus on 9090 (real) | `make observe` · `make test-alerts` |
 | Benchmarks (Phase 9) | `make bench` · `make bench-all` · `make report` (writes `docs/benchmarks.md`) |
 | Chaos (real; own Compose project and ports, needs no `make up`) | `make chaos` · `make chaos ARGS="C1b --strategy redis_lua --repeat 3"` |
 | Three API containers behind nginx, port 8080 (real) | `make scale` |
@@ -64,7 +65,8 @@ Every worker is a **separate process/container**, never a thread in the API.
   `app/strategies/redis_stock.py`; `queue_enter.lua`, `queue_poll.lua`, `queue_admit.lua` (`waiting_room.py`); `rate_limit.lua`
 - `app/services/`: sales, reservations (hold state machine), checkout, ledger, idempotency, waiting_room, rate_limit, outbox, `payments/`,
   `stream.py` (applies the events of `redis_lua` to Postgres), `drift.py` (finds drift), `reconcile.py` (repairs it), `payments/polling.py` (asks the provider)
-- `app/observability/metrics.py`: Prometheus metrics
+- `app/observability/metrics.py`: all metrics, served on port 9100 of every process (never published); `app/services/overview.py`: state of the whole
+  system, reported by the reconciler only · `infra/prometheus/` (scraping, alerts and their tests) · `infra/grafana/` (dashboard)
 - `workers/`: sale_scheduler, admitter, expiry_worker, stream_persister, outbox_relay, reconciler (+ `common.py` run loop)
 - `mock_payment/`: separate FastAPI service (port 8001) with latency/failure/duplicate/delayed-webhook knobs (`MOCK_*` env);
   imports nothing from `app/`
@@ -126,6 +128,7 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 - Time is compared with the clock of the store that decides: Postgres `now()`, or Redis `TIME` inside the scripts for `redis_lua`. Never a
   container clock. A hold is expired once `expires_at <= now()`; use `hold_is_live()` / `hold_is_overdue()`, not the bare status.
 - State change + outbox row in one transaction.
+- Metrics: no label that grows with use (`LABELS` in `tests/integration/test_metrics.py` is the list). Durations use `clock()` from `app/observability/metrics.py`.
 - Transaction boundaries are explicit and visible in service code.
 - Errors: RFC 9457 `application/problem+json` with a stable `code`.
 - Idempotency keys are scoped per (tenant_id, customer_id, key); see plan 8.5 for the two modes.

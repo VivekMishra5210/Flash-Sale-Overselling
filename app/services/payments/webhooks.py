@@ -35,6 +35,7 @@ from app.db.models import (
     Sale,
     SaleStatus,
 )
+from app.observability.metrics import PAYMENTS
 from app.services.orders import late_reservation_id
 from app.services.outbox import OutboxType, add_order_event
 from app.services.payments.base import (
@@ -126,6 +127,7 @@ async def apply_event(
     if owner is None:
         # Money may have moved for something we do not know. Never answer 2xx to that.
         log.error("webhook_for_unknown_order", kind=event.kind)
+        PAYMENTS.labels("unknown_order").inc()
         raise AppError(code="ORDER_NOT_FOUND", status=404, title="Unknown provider order")
 
     # Transaction: event id + payment + order + reservation + counters + ledger + outbox.
@@ -151,6 +153,7 @@ async def _apply(
         )
         if new is None:
             log.info("webhook_repeated")
+            PAYMENTS.labels("repeated").inc()
             return
         order = _LockedOrder(
             *(
@@ -180,6 +183,7 @@ async def _apply(
             result = "attempt_failed"
         else:
             result = await _apply_capture(session, strategy, provider_name, event, order)
+    PAYMENTS.labels(result).inc()
     log.info("webhook_applied", order_id=str(order.id), result=result)
 
 

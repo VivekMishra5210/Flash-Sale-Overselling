@@ -1,0 +1,30 @@
+# Asks every container itself on port 9100, never through nginx: that would be a random one of three.
+global:
+  scrape_interval: 2s
+  evaluation_interval: 2s
+
+rule_files: [alerts.yml]
+
+scrape_configs:
+  # The name stands for all API containers, one or three. A killed one disappears; a frozen one is down.
+  - job_name: api
+    dns_sd_configs:
+      - names: [api_pool]
+        type: A
+        port: 9100
+        refresh_interval: 5s
+
+  # Fixed names, so that a worker that is gone is "down" and not forgotten.
+  - job_name: worker
+    static_configs:
+      - targets:
+          - sale_scheduler:9100
+          - admitter:9100
+          - expiry_worker:9100
+          - stream_persister:9100
+          - outbox_relay:9100
+          - reconciler:9100
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "(.+):.*"
+        target_label: worker

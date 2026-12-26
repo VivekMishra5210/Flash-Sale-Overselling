@@ -135,7 +135,7 @@ Locust / burst script  (simulated buyers)
                 └─ reconciler       (detects & repairs Redis/Postgres/ledger drift)
 
   Mock payment service  ◄──►  API  (payments + webhooks, with configurable latency/failures/duplicates)
-  Prometheus + Grafana  ◄──   /metrics on API and workers
+  Prometheus + Grafana  ◄──   port 9100 of API and workers
 ```
 
 Layering inside the API: **routes (thin) → services (business logic) → strategies / DB access**.
@@ -396,7 +396,8 @@ of the raw body). They come from the mock gateway; tests also sign webhooks them
 - `POST /admin/sales/{id}/reset`, `GET /admin/sales/{id}/invariants`, `POST /admin/reconcile`
 
 **Health / metrics:** `GET /healthz` (liveness), `GET /readyz` (DB + Redis reachable; the DB check
-uses its own pool of 1, so a full request pool is not reported as Postgres being down), `GET /metrics`
+uses its own pool of 1, so a full request pool is not reported as Postgres being down). Metrics are
+not part of this API: the API and every worker serve them on port 9100, only inside the Compose network.
 
 ---
 
@@ -610,7 +611,7 @@ Scope tiers: **Core = Phases 0–6** · **Stand-out = Phases 7–9** · **Stretc
 | ID | Scenario | Setup | Strategies |
 |---|---|---|---|
 | S1 | Burst | 100 units, 2,000 simultaneous reserve requests, 1 replica | all six |
-| S2 | Sustained journey | 1,000 units, Locust users = the machine's measured maximum (record how it was measured), ramping over 60s, full reserve → checkout → pay | `atomic`, `pessimistic`, `redis_lua` |
+| S2 | Sustained journey | 20,000 units (1,000 would be gone within the ramp), Locust users = the machine's measured maximum (record how it was measured), ramping over 60s, full reserve → checkout → pay | `atomic`, `pessimistic`, `redis_lua` |
 | S3 | Multi-replica | S1 against 3 replicas behind nginx | `local_lock` + correct strategies |
 | S4 | Hot contention | 10 units, 5,000 requests (stress lock/retry behaviour) | correct strategies |
 

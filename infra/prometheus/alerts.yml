@@ -1,0 +1,66 @@
+# Shown in Prometheus (Alerts) and on the dashboard. Nothing sends messages; that would need
+# Alertmanager. Tests: alerts_test.yml, run by `make test-alerts`.
+groups:
+  - name: flashguard
+    rules:
+      - alert: Oversold
+        expr: max(flashguard_oversold_units) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} units more are promised than exist"
+
+      - alert: DriftNotRepaired
+        expr: sum by (kind) (increase(flashguard_inventory_drift_total{action="REPORTED"}[1h])) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "The reconciler found {{ $labels.kind }} and could not repair it"
+
+      - alert: PoolAlmostFull
+        expr: rate(flashguard_db_pool_busy_seconds_total{job="api"}[10s]) / flashguard_db_pool_size > 0.9
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} uses {{ $value | humanizePercentage }} of its Postgres connections"
+
+      - alert: ContainerDown
+        expr: up == 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} does not answer"
+
+      # A killed API container disappears from DNS, so there is nothing left that could be "down".
+      - alert: NoApi
+        expr: absent(up{job="api"})
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "No API container is running"
+
+      # Two intervals more, because one loop only runs once a minute.
+      - alert: WorkerStuck
+        expr: >
+          time() - flashguard_worker_last_success_timestamp_seconds
+          > 30 + 2 * flashguard_worker_interval_seconds
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.worker }} ({{ $labels.loop }}) has not finished a round for {{ $value | humanizeDuration }}"
+
+      - alert: StreamBacklogGrows
+        expr: max(deriv(flashguard_stream_lag_seconds[30s])) > 0 and max(flashguard_stream_lag_seconds) > 5
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Postgres is falling further and further behind Redis"
+
+      - alert: OrdersNeedReview
+        expr: max(flashguard_orders_need_review) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} orders need a person (orders.review_reason)"
+
+      - alert: NewRefunds
+        expr: max(flashguard_refunds_last_day) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} payments of the last 24 h must be refunded"

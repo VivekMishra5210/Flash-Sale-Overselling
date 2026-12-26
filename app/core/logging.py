@@ -10,15 +10,16 @@ carries it automatically, without passing it around.
 
 import logging
 import re
-import time
 import uuid
 
 import structlog
 import structlog.tracebacks
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.errors import internal_error_response
+from app.observability.metrics import POOL_TIMEOUTS, clock, observe_request
 
 REQUEST_ID_HEADER = "X-Request-ID"
 # Accept a caller's id only if it is short and plain: it ends up in every log line and in a
@@ -109,7 +110,7 @@ class RequestContextMiddleware:
 
     1. takes `X-Request-ID` from the caller if valid, else generates a uuid4;
     2. binds it to structlog contextvars and echoes it in the response header;
-    3. logs one `http_request` line with status and duration;
+    3. logs one `http_request` line with status and duration, and adds both to the metrics;
     4. turns any unhandled exception into a problem+json 500 (stack trace logged, never returned).
 
     Step 4 lives here rather than in a FastAPI `Exception` handler because Starlette runs that
@@ -146,10 +147,12 @@ class RequestContextMiddleware:
                 MutableHeaders(scope=message).append(REQUEST_ID_HEADER, request_id)
             await send(message)
 
-        start = time.perf_counter()
+        start = clock()
         try:
             await self.app(scope, receive, send_with_request_id)
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, PoolTimeout):
+                POOL_TIMEOUTS.inc()
             logger.exception(
                 "unhandled_error", method=scope["method"], path=_loggable(scope["path"])
             )
@@ -160,11 +163,13 @@ class RequestContextMiddleware:
             response = internal_error_response(instance=scope["path"])
             await response(scope, receive, send_with_request_id)
         finally:
+            seconds = clock() - start
+            observe_request(scope, status_code, seconds)
             logger.log(
                 _request_log_level(scope["path"], status_code),
                 "http_request",
                 method=scope["method"],
                 path=_loggable(scope["path"]),
                 status=status_code,
-                duration_ms=round((time.perf_counter() - start) * 1000, 2),
+                duration_ms=round(seconds * 1000, 2),
             )

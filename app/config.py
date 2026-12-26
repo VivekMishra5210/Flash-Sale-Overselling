@@ -81,6 +81,12 @@ class Settings(BaseSettings):
     # Buyers waiting per sale. Made-up customer ids must not fill the Redis that holds the stock.
     queue_max_waiting: int = Field(default=100_000, ge=1, le=1_000_000)
 
+    # Where this process serves its metrics; 0 = nowhere. Not the port of the API: buyers must not
+    # read them (app/observability/metrics.py).
+    metrics_port: int = Field(default=0, ge=0, le=65535)
+    # The reconciler reports what is true for the whole system, this often.
+    metrics_interval_ms: int = Field(default=2000, ge=100, le=60_000)
+
     # Unset or empty = the /admin routes do not exist.
     admin_token: SecretStr | None = None
 

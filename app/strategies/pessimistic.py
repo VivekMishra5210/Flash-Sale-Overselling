@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Inventory
+from app.observability.metrics import LOCK_WAIT_SECONDS, timed
 from app.strategies.base import (
     CustomerLimitReached,
     ReserveCommand,
@@ -24,13 +25,14 @@ class PessimisticStrategy(PostgresStrategy):
     name = "pessimistic"
 
     async def reserve(self, session: AsyncSession, command: ReserveCommand) -> ReserveResult:
-        available = (
-            await session.execute(
-                select(Inventory.available)
-                .where(Inventory.sale_id == command.sale_id)
-                .with_for_update()
-            )
-        ).scalar_one()
+        with timed(LOCK_WAIT_SECONDS):
+            available = (
+                await session.execute(
+                    select(Inventory.available)
+                    .where(Inventory.sale_id == command.sale_id)
+                    .with_for_update()
+                )
+            ).scalar_one()
         if available < command.quantity:
             return SoldOut()
         # Must be a separate statement after the lock: its new snapshot includes whatever the

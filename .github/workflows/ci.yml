@@ -63,6 +63,9 @@ jobs:
       - name: Type check
         run: uv run mypy
 
+      - name: Prometheus configuration and alert rules
+        run: make test-alerts
+
       - name: Migrations apply
         run: uv run alembic upgrade head
 
