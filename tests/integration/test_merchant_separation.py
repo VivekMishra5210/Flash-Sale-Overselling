@@ -336,7 +336,7 @@ def test_only_workers_and_tools_see_every_merchant() -> None:
     assert found == {
         r"every_merchant=True": {
             "workers/common.py", "scripts/seed.py", "benchmark/invariant.py", "benchmark/chaos.py",
-            "benchmark/scale.py", "benchmark/waiting_room.py",
+            "benchmark/run_all.py", "benchmark/scale.py", "benchmark/waiting_room.py",
         },
         r"\bAsyncSession\(": {"app/db/session.py"},
         r"\bevery_merchant_session\(": {"app/services/reconcile.py"},

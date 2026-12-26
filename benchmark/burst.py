@@ -17,7 +17,6 @@ import argparse
 import asyncio
 import resource
 import sys
-import time
 import uuid
 from collections import Counter
 from collections.abc import Sequence
@@ -26,6 +25,7 @@ from dataclasses import dataclass
 import httpx
 
 from app.config import get_settings
+from app.observability.metrics import clock
 from app.schemas.admin import InvariantsResponse
 from app.services.idempotency import REPLAYED_HEADER
 from scripts.seed import DEMO_SALE_ID
@@ -113,10 +113,10 @@ async def fire(
             for i in range(total)
         ]
         await asyncio.sleep(0)  # let every task reach the start line
-        began = time.perf_counter()
+        began = clock()
         start.set()
         answers = await asyncio.gather(*tasks)
-        elapsed_s = time.perf_counter() - began
+        elapsed_s = clock() - began
         return [answers[i::requests] for i in range(requests)], elapsed_s
     finally:
         await asyncio.gather(*(client.aclose() for client in clients))
@@ -201,10 +201,10 @@ async def wait_until_drained(
 ) -> tuple[InvariantsResponse, float]:
     """With `redis_lua`, Postgres follows a little later. Wait for it, then check; return how long
     that took. Gives up after a while: the check then fails and shows what is missing."""
-    began = time.perf_counter()
+    began = clock()
     while True:
         report = await read_invariants(admin, sale_id)
-        waited_s = time.perf_counter() - began
+        waited_s = clock() - began
         if report.redis is None or report.redis.waiting_events == 0 or waited_s > DRAIN_TIMEOUT_S:
             return report, waited_s
         await asyncio.sleep(0.05)

@@ -16,6 +16,7 @@ import json
 import statistics
 import subprocess
 import sys
+import time
 import uuid
 from collections import Counter
 from collections.abc import Iterator
@@ -38,11 +39,16 @@ from benchmark.sales import insert_sale
 
 BUYERS = 2000
 FURTHER = ("api_b", "api_c")
+# Not one that Docker picks: those are in the range of the client's own ports, and one that
+# thousands of closed connections still occupy cannot be opened.
+CEILING_PORT = 18090
 SERVICES = ("nginx", "postgres", "redis")
 CONSTANT_ANSWER = """
-events { worker_connections 4096; }
-http { access_log off; server { listen 8080 backlog=4096; location / {
-  default_type application/problem+json; return 409 '{"code":"SOLD_OUT"}'; } } }
+worker_processes 4;
+worker_rlimit_nofile 40000;
+events { worker_connections 16384; }
+http { access_log off; keepalive_requests 1000000; server { listen 8080 backlog=4096; location / {
+  default_type application/problem+json; return ANSWER; } } }
 """
 
 
@@ -159,7 +165,7 @@ async def until_ready(url: str) -> None:
 
 
 @contextmanager
-def constant_answer() -> Iterator[str]:
+def constant_answer(answer: str = '409 \'{"code":"SOLD_OUT"}\'') -> Iterator[str]:
     """An nginx that does nothing. What the client reaches here is all it can ever reach."""
     name = f"flashguard-ceiling-{uuid.uuid4().hex[:8]}"
 
@@ -167,13 +173,21 @@ def constant_answer() -> Iterator[str]:
         done = subprocess.run(["docker", *arguments], capture_output=True, text=True, check=True)
         return done.stdout.strip()
 
-    script = (
-        f"cat > /etc/nginx/nginx.conf <<'END'\n{CONSTANT_ANSWER}END\nexec nginx -g 'daemon off;'"
-    )
-    docker("run", "-d", "--name", name, "-p", "127.0.0.1::8080", "nginx:1.30-alpine",
+    config = CONSTANT_ANSWER.replace("ANSWER", answer)
+    script = f"cat > /etc/nginx/nginx.conf <<'END'\n{config}END\nexec nginx -g 'daemon off;'"
+    docker("run", "-d", "--name", name, "-p", f"127.0.0.1:{CEILING_PORT}:8080", "nginx:1.30-alpine",
            "sh", "-c", script)  # fmt: skip
     try:
-        yield f"http://127.0.0.1:{docker('port', name, '8080').rsplit(':', 1)[1]}"
+        url = f"http://127.0.0.1:{CEILING_PORT}"
+        for _ in range(100):
+            try:
+                httpx.get(url, trust_env=False)
+                break
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError("the server with the constant answer does not start")
+        yield url
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
 

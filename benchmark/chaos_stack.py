@@ -115,13 +115,14 @@ class ChaosStack:
             raise Refused(f"expected one container for {service!r}, found {len(found)}")
         return found[0]
 
-    def up(self, settings: Mapping[str, str]) -> None:
-        """Start it, or change only the containers whose settings changed."""
+    def up(self, settings: Mapping[str, str], *, build: bool = True) -> None:
+        """Start it, or change only the containers whose settings changed. Building gives an image
+        a new id even if nothing in it changed."""
         if not self._labelled("container"):
             taken = [port for port in PORTS.values() if not self._is_free(port)]
             if taken:
                 raise Refused(f"ports in use by something else: {taken}")
-        self._compose(settings, "up", "-d", "--build", "--wait")
+        self._compose(settings, "up", "-d", "--build" if build else "--no-build", "--wait")
 
     def kill(self, service: str) -> None:
         self._docker("kill", self.container(service)["Id"])
@@ -147,6 +148,13 @@ class ChaosStack:
             read = ("exec", self.container(service)["Id"], "cat", "/sys/fs/cgroup/cpu.stat")
             used[service] = int(self._docker(*read).split()[1]) / 1e6
         return used
+
+    def containers(self) -> list[dict[str, Any]]:
+        """What Docker knows about each of ours."""
+        return self._labelled("container")
+
+    def run_in(self, service: str, *command: str) -> str:
+        return self._docker("exec", self.container(service)["Id"], *command)
 
     def start(self, service: str) -> None:
         self._docker("start", self.container(service)["Id"])
