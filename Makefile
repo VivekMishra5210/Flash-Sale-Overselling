@@ -4,7 +4,7 @@ COMPOSE := docker compose --profile core
 # Runs of the concurrency suite in `make test-concurrency`.
 REPEAT ?= 20
 
-.PHONY: help up scale down logs migrate seed burst chaos test test-concurrency lint fmt typecheck
+.PHONY: help up scale down logs migrate seed burst chaos test test-concurrency lint fmt typecheck scan-secrets
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -56,3 +56,6 @@ fmt:  ## Auto-format and apply safe lint fixes
 
 typecheck:  ## mypy (strict on app/)
 	uv run mypy
+
+scan-secrets:  ## Search the whole git history, PR texts and CI logs for secrets (needs Docker and gh)
+	uv run python -m scripts.scan_secrets
