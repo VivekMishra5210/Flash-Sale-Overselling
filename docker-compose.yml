@@ -69,11 +69,7 @@ services:
       NAIVE_RACE_DELAY_MS: ${NAIVE_RACE_DELAY_MS:-0}
       OPTIMISTIC_MAX_ATTEMPTS: ${OPTIMISTIC_MAX_ATTEMPTS:-10}
       OPTIMISTIC_BACKOFF_MS: ${OPTIMISTIC_BACKOFF_MS:-5}
-      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-mock}
       PAYMENT_TIMEOUT_S: ${PAYMENT_TIMEOUT_S:-5}
-      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
-      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
-      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
       MOCK_PAYMENT_URL: http://mock_payment:8001
       MOCK_WEBHOOK_SECRET: ${MOCK_WEBHOOK_SECRET:-dev-mock-webhook-secret}
       # No default secret: with WAITING_ROOMS=on and none in .env, the API refuses to start.
@@ -199,11 +195,7 @@ services:
       RECONCILE_INTERVAL_MS: ${RECONCILE_INTERVAL_MS:-5000}
       PAYMENT_CHECK_AFTER_S: ${PAYMENT_CHECK_AFTER_S:-60}
       PAYMENT_CHECK_INTERVAL_MS: ${PAYMENT_CHECK_INTERVAL_MS:-5000}
-      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-mock}
       PAYMENT_TIMEOUT_S: ${PAYMENT_TIMEOUT_S:-5}
-      # It asks the provider, but receives no webhooks, so it does not get their secret.
-      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
-      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
       MOCK_PAYMENT_URL: http://mock_payment:8001
     depends_on:
       postgres:

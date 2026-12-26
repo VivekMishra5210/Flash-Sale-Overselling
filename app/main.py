@@ -13,7 +13,6 @@ from fastapi import FastAPI
 
 from app.api.admin import router as admin_router
 from app.api.deps import Resources
-from app.api.dev import router as dev_router
 from app.api.health import router as health_router
 from app.api.v1.orders import router as orders_router
 from app.api.v1.products import router as products_router
@@ -99,8 +98,6 @@ def create_app(
     app.include_router(reservations_router)
     app.include_router(orders_router)
     app.include_router(webhooks_router)
-    if settings.environment == "dev":
-        app.include_router(dev_router)
     if settings.admin_token is not None:
         app.include_router(admin_router)
     return app

@@ -180,7 +180,16 @@ async def test_payment_needs_a_live_hold_and_expiry_an_overdue_one(
 
 
 async def test_payment_and_expiry_around_the_deadline_have_one_winner(stock: RedisStock) -> None:
-    """Real time, not a moved deadline: both keep trying while it passes."""
+    """Real time, not a moved deadline. If the clock of the machine jumps, one side may win every
+    hold; that shows nothing about the race, so another round follows."""
+    for _ in range(5):
+        if 0 < await end_around_the_deadline(stock) < 40:
+            return
+    pytest.fail("payments and deadlines never overlapped")
+
+
+async def end_around_the_deadline(stock: RedisStock) -> int:
+    """Payment and expiry both keep trying while the deadline passes. Returns how many were paid."""
     epoch = await open_sale(stock, units=40, limit=40, ttl_s=1)
     holds = [await reserve(stock, epoch) for _ in range(40)]
 
@@ -205,8 +214,8 @@ async def test_payment_and_expiry_around_the_deadline_have_one_winner(stock: Red
     )
     assert all(paid != expired for paid, expired in zip(wins[::2], wins[1::2], strict=True))
     paid = sum(wins[::2])
-    assert 0 < paid < 40
     assert await stock.counters(epoch) == Counters(40 - paid, 0, paid)
+    return paid
 
 
 async def test_a_paid_late_reservation_is_sold_in_one_step(redis: Redis, stock: RedisStock) -> None:

@@ -61,7 +61,7 @@ class ChaosStack:
             raise Refused(f"chaos runs only against the project {PROJECT!r}, not {project!r}")
         self._run = run
         self._is_free = is_free
-        # Nothing else from this shell: an exported RAZORPAY_KEY_ID or DATABASE_URL must not get in.
+        # Nothing else from this shell: an exported DATABASE_URL must not get in.
         kept = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")
         self._env = {name: os.environ[name] for name in kept if name in os.environ}
         self._require_local_docker()

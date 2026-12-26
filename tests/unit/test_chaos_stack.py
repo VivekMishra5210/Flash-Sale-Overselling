@@ -155,7 +155,7 @@ def test_ports_in_use_are_refused() -> None:
 def test_compose_always_gets_the_project_and_nothing_from_env_files(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "real")
+    monkeypatch.setenv("MOCK_WEBHOOK_SECRET", "real")
     monkeypatch.setenv("COMPOSE_PROJECT_NAME", "flashguard")
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://real")
     docker = FakeDocker()
@@ -167,7 +167,7 @@ def test_compose_always_gets_the_project_and_nothing_from_env_files(
     for command, env in composed:
         assert command[2:4] == ["-p", PROJECT]
         assert command[command.index("--env-file") + 1] == "/dev/null"
-        assert not {"RAZORPAY_KEY_SECRET", "COMPOSE_PROJECT_NAME", "DATABASE_URL"} & set(env)
+        assert not {"MOCK_WEBHOOK_SECRET", "COMPOSE_PROJECT_NAME", "DATABASE_URL"} & set(env)
         assert {name: env[name] for name in PORTS} == {k: str(v) for k, v in PORTS.items()}
 
 

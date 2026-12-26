@@ -69,7 +69,6 @@ GIVE_UP_WITHOUT_UNITS_S = 20
 # provider normally begins after a minute; here sooner, or every run would take that much longer.
 BASE = {
     "ENVIRONMENT": "dev",
-    "PAYMENT_PROVIDER": "mock",
     "RECONCILE_INTERVAL_MS": "5000",
     "PAYMENT_CHECK_AFTER_S": "3",
     "PAYMENT_CHECK_INTERVAL_MS": "1000",

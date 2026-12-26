@@ -4,10 +4,9 @@ Status: accepted (2026-12-23, Phase 5)
 
 ## Context
 We do not control when money moves. The provider takes it and tells us afterwards, by webhook: perhaps twice, late, in the wrong
-order, or about an amount we did not ask for. By then the hold may be over and the units sold to someone else. Razorpay also says that
-a failed payment is not final: the order stays payable, and `payment.failed` can be followed by `payment.captured` for the same payment
-([status recovery](https://razorpay.com/docs/payments/payment-gateway/payment-status-recovery/),
-[payment events](https://razorpay.com/docs/webhooks/payments/)).
+order, or about an amount we did not ask for. By then the hold may be over and the units sold to someone else. A failed
+payment may not be final either: with some gateways the order stays payable, and `payment.failed` can be followed by `payment.captured` for the
+same payment. We use a mock gateway only (D51), but the design prepares for the worst case.
 
 ## Decision
 Every captured payment ends in one of two places: on a `PAID` order that has its units, or marked `REFUND_REQUIRED` with a
@@ -29,7 +28,7 @@ it, including the event id, so the repeated delivery starts from the beginning.
 | Any | Provider order unknown | Error logged, `404` |
 
 ### Three filters against repeats
-1. The event id (`processed_webhooks`). Not enough: Razorpay's signature covers the body, not the header that carries the id.
+1. The event id (`processed_webhooks`). Not enough: the signature may cover only the body, not the header that carries the id. So it is with our mock.
 2. The payment id: a payment that was captured before is not applied again.
 3. The order's row lock and status, and a partial unique index: at most one `CAPTURED` payment per order.
 
@@ -66,8 +65,8 @@ Our order id is the provider's `receipt`, so repeating the call returns the same
 - **Answer 2xx to unknown orders.** Quiet, but money could vanish without anyone noticing.
 
 ## Consequences
-- An event we refuse is sent again for 24 hours, and Razorpay then **disables the webhook**
-  ([docs](https://razorpay.com/docs/webhooks/)). So the Razorpay account must not be shared with another application that creates orders.
+- An event we refuse is sent again. A gateway may stop sending altogether after enough refusals, so its account must not be shared with another
+  application that creates orders.
   Payments without any order are ignored with a 2xx.
 - After a payment with a wrong amount the order can no longer be paid, even while the hold is live.
 - If a webhook never arrives, the reconciler finds the payment by asking the provider (Phase 7, ADR-0006).
@@ -76,7 +75,7 @@ Our order id is the provider's `receipt`, so repeating the call returns the same
 - `naive` sells units it does not have, and now also takes the money for them. I1, I2 and I5 show it; I4 still passes.
 
 Tests: `tests/integration/test_webhooks.py`, `test_checkout.py`, `test_journey.py`, `tests/concurrency/test_webhooks.py`,
-`test_checkout.py`, `test_commit_sale.py`, `test_payment_deadlocks.py`, `tests/unit/test_razorpay.py`, `test_mock_provider.py`.
+`test_checkout.py`, `test_commit_sale.py`, `test_payment_deadlocks.py`, `test_mock_provider.py`.
 
 ## Amendment (Phase 6): an unpaid order is closed by how its hold ended
 `fail_unpaid_orders` used the hold's deadline. With `redis_lua`, a hold may be sold in Redis while Postgres still says `HELD`, so the deadline proves nothing. For

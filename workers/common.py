@@ -80,7 +80,7 @@ async def _run(name: str, jobs: Sequence[Job], connections: int, asks_provider: 
     engine = create_engine(settings.database_url, pool_size=connections)
     redis = create_redis(settings.redis_url)
     strategy = create_strategy(settings, redis)
-    payments = create_provider(settings, receives_webhooks=False) if asks_provider else None
+    payments = create_provider(settings) if asks_provider else None
     context = WorkerContext(
         settings,
         create_sessionmaker(engine, every_merchant=True),

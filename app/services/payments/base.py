@@ -55,11 +55,6 @@ class PaymentProvider(Protocol):
         """Also the last part of its webhook URL."""
         ...
 
-    @property
-    def public_key(self) -> str | None:
-        """Identifies us in the provider's browser checkout. Not a secret."""
-        return None
-
     async def create_order(self, order_id: uuid.UUID, amount_paise: int, currency: str) -> str:
         """Return the provider's order id. The same `order_id` always gives the same provider order,
         so this is safe to repeat. Raises PaymentProviderError."""
