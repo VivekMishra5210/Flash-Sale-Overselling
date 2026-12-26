@@ -17,6 +17,7 @@ from app.api.dev import router as dev_router
 from app.api.health import router as health_router
 from app.api.v1.orders import router as orders_router
 from app.api.v1.products import router as products_router
+from app.api.v1.queue import router as queue_router
 from app.api.v1.reservations import router as reservations_router
 from app.api.v1.sales import router as sales_router
 from app.api.v1.webhooks import router as webhooks_router
@@ -27,9 +28,15 @@ from app.db.redis import create_redis
 from app.db.session import create_engine, create_health_engine, create_sessionmaker
 from app.services.payments.base import PaymentProvider
 from app.services.payments.factory import create_provider
+from app.services.rate_limit import RateLimiter
+from app.services.waiting_room import create_waiting_room
 from app.strategies.factory import create_strategy
 
 logger = structlog.stdlib.get_logger(__name__)
+
+# Between two statements of a transaction there is never anything slow: the provider is not called
+# there, and Redis gets 2 s. So this only ever ends the transactions of a frozen process.
+IDLE_IN_TRANSACTION_S = 5
 
 
 def create_app(
@@ -43,11 +50,16 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Clients are created lazily (no connection yet), so the API starts even if Postgres or
         # Redis is down; /readyz reports that instead of the process crash-looping.
-        engine = create_engine(settings.database_url, pool_size=settings.db_pool_size)
+        engine = create_engine(
+            settings.database_url,
+            pool_size=settings.db_pool_size,
+            idle_in_transaction_s=IDLE_IN_TRANSACTION_S,
+        )
         health_engine = create_health_engine(settings.database_url)
         redis = create_redis(settings.redis_url)
         provider = payments or create_provider(settings)
         strategy = create_strategy(settings, redis)
+        waiting_room = create_waiting_room(settings, redis)
         await strategy.start()
         app.state.resources = Resources(
             settings=settings,
@@ -57,6 +69,8 @@ def create_app(
             redis=redis,
             strategy=strategy,
             payments=provider,
+            rate_limiter=RateLimiter(redis),
+            waiting_room=waiting_room,
         )
         logger.info(
             "startup",
@@ -81,6 +95,7 @@ def create_app(
     app.include_router(health_router)
     app.include_router(products_router)
     app.include_router(sales_router)
+    app.include_router(queue_router)
     app.include_router(reservations_router)
     app.include_router(orders_router)
     app.include_router(webhooks_router)

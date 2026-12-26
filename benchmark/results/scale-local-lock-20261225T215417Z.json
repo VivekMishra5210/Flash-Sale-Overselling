@@ -1,0 +1,264 @@
+{
+ "runs": [
+  {
+   "strategy": "local_lock",
+   "containers": 3,
+   "units": 100,
+   "through": "nginx",
+   "client_processes": 4,
+   "seconds": 5.36,
+   "per_second": 372.9,
+   "created": 293,
+   "oversold": 193,
+   "invariants_ok": false,
+   "outcomes": {
+    "201": 293,
+    "409 SOLD_OUT": 1707
+   },
+   "client_cpu": 0.28,
+   "cores": {
+    "api": 0.78,
+    "api_b": 0.78,
+    "api_c": 0.77,
+    "nginx": 0.14,
+    "postgres": 0.37,
+    "redis": 0.03
+   },
+   "postgres_connections": 13
+  },
+  {
+   "strategy": "local_lock",
+   "containers": 3,
+   "units": 100,
+   "through": "nginx",
+   "client_processes": 4,
+   "seconds": 5.06,
+   "per_second": 395.5,
+   "created": 294,
+   "oversold": 194,
+   "invariants_ok": false,
+   "outcomes": {
+    "201": 294,
+    "409 SOLD_OUT": 1706
+   },
+   "client_cpu": 0.28,
+   "cores": {
+    "api": 0.75,
+    "api_b": 0.8,
+    "api_c": 0.75,
+    "nginx": 0.15,
+    "postgres": 0.39,
+    "redis": 0.03
+   },
+   "postgres_connections": 16
+  },
+  {
+   "strategy": "local_lock",
+   "containers": 3,
+   "units": 100,
+   "through": "nginx",
+   "client_processes": 4,
+   "seconds": 6.14,
+   "per_second": 325.9,
+   "created": 286,
+   "oversold": 186,
+   "invariants_ok": false,
+   "outcomes": {
+    "201": 286,
+    "409 SOLD_OUT": 1714
+   },
+   "client_cpu": 0.27,
+   "cores": {
+    "api": 0.74,
+    "api_b": 0.75,
+    "api_c": 0.73,
+    "nginx": 0.13,
+    "postgres": 0.43,
+    "redis": 0.02
+   },
+   "postgres_connections": 29
+  },
+  {
+   "strategy": "local_lock",
+   "containers": 3,
+   "units": 100,
+   "through": "nginx",
+   "client_processes": 4,
+   "seconds": 5.05,
+   "per_second": 395.9,
+   "created": 292,
+   "oversold": 192,
+   "invariants_ok": false,
+   "outcomes": {
+    "409 SOLD_OUT": 1708,
+    "201": 292
+   },
+   "client_cpu": 0.29,
+   "cores": {
+    "api": 0.75,
+    "api_b": 0.74,
+    "api_c": 0.74,
+    "nginx": 0.15,
+    "postgres": 0.39,
+    "redis": 0.03
+   },
+   "postgres_connections": 30
+  },
+  {
+   "strategy": "local_lock",
+   "containers": 3,
+   "units": 100,
+   "through": "nginx",
+   "client_processes": 4,
+   "seconds": 5.22,
+   "per_second": 382.8,
+   "created": 288,
+   "oversold": 188,
+   "invariants_ok": false,
+   "outcomes": {
+    "201": 288,
+    "409 SOLD_OUT": 1712
+   },
+   "client_cpu": 0.28,
+   "cores": {
+    "api": 0.8,
+    "api_b": 0.78,
+    "api_c": 0.79,
+    "nginx": 0.14,
+    "postgres": 0.4,
+    "redis": 0.03
+   },
+   "postgres_connections": 36
+  },
+  {
+   "strategy": "local_lock",
+   "containers": 3,
+   "units": 100,
+   "through": "nginx",
+   "client_processes": 4,
+   "seconds": 5.17,
+   "per_second": 387.1,
+   "created": 294,
+   "oversold": 194,
+   "invariants_ok": false,
+   "outcomes": {
+    "409 SOLD_OUT": 1706,
+    "201": 294
+   },
+   "client_cpu": 0.27,
+   "cores": {
+    "api": 0.75,
+    "api_b": 0.79,
+    "api_c": 0.73,
+    "nginx": 0.14,
+    "postgres": 0.37,
+    "redis": 0.03
+   },
+   "postgres_connections": 36
+  },
+  {
+   "strategy": "local_lock",
+   "containers": 3,
+   "units": 100,
+   "through": "nginx",
+   "client_processes": 4,
+   "seconds": 5.24,
+   "per_second": 381.7,
+   "created": 293,
+   "oversold": 193,
+   "invariants_ok": false,
+   "outcomes": {
+    "409 SOLD_OUT": 1707,
+    "201": 293
+   },
+   "client_cpu": 0.27,
+   "cores": {
+    "api": 0.72,
+    "api_b": 0.72,
+    "api_c": 0.73,
+    "nginx": 0.14,
+    "postgres": 0.39,
+    "redis": 0.03
+   },
+   "postgres_connections": 36
+  },
+  {
+   "strategy": "local_lock",
+   "containers": 3,
+   "units": 100,
+   "through": "nginx",
+   "client_processes": 4,
+   "seconds": 5.81,
+   "per_second": 344.0,
+   "created": 265,
+   "oversold": 165,
+   "invariants_ok": false,
+   "outcomes": {
+    "409 SOLD_OUT": 1735,
+    "201": 265
+   },
+   "client_cpu": 0.24,
+   "cores": {
+    "api": 0.77,
+    "api_b": 0.73,
+    "api_c": 0.77,
+    "nginx": 0.14,
+    "postgres": 0.47,
+    "redis": 0.03
+   },
+   "postgres_connections": 65
+  },
+  {
+   "strategy": "local_lock",
+   "containers": 3,
+   "units": 100,
+   "through": "nginx",
+   "client_processes": 4,
+   "seconds": 5.54,
+   "per_second": 360.9,
+   "created": 291,
+   "oversold": 191,
+   "invariants_ok": false,
+   "outcomes": {
+    "201": 291,
+    "409 SOLD_OUT": 1709
+   },
+   "client_cpu": 0.27,
+   "cores": {
+    "api": 0.8,
+    "api_b": 0.79,
+    "api_c": 0.79,
+    "nginx": 0.14,
+    "postgres": 0.4,
+    "redis": 0.03
+   },
+   "postgres_connections": 65
+  },
+  {
+   "strategy": "local_lock",
+   "containers": 3,
+   "units": 100,
+   "through": "nginx",
+   "client_processes": 4,
+   "seconds": 5.21,
+   "per_second": 383.7,
+   "created": 276,
+   "oversold": 176,
+   "invariants_ok": false,
+   "outcomes": {
+    "201": 276,
+    "409 SOLD_OUT": 1724
+   },
+   "client_cpu": 0.27,
+   "cores": {
+    "api": 0.77,
+    "api_b": 0.82,
+    "api_c": 0.76,
+    "nginx": 0.15,
+    "postgres": 0.4,
+    "redis": 0.03
+   },
+   "postgres_connections": 70
+  }
+ ]
+}

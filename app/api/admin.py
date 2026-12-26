@@ -5,7 +5,8 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends
 
-from app.api.deps import ResourcesDep, SessionDep, StrategyDep, require_admin
+from app.api.deps import ResourcesDep, SessionDep, require_admin
+from app.core.errors import sale_not_found
 from app.schemas.admin import (
     CheckOut,
     DriftOut,
@@ -26,7 +27,7 @@ async def get_invariants(
 ) -> InvariantsResponse:
     report = await invariants.check_sale(session, sale_id, resources.strategy)
     if report is None:
-        raise sales.sale_not_found(sale_id)
+        raise sale_not_found(sale_id)
     found = await drift.summary(session, sale_id)
     contention = resources.strategy.contention
     return InvariantsResponse(
@@ -62,10 +63,10 @@ async def reconcile_now(
     )
     if outcomes is None:
         assert sale_id is not None
-        raise sales.sale_not_found(sale_id)
+        raise sale_not_found(sale_id)
     return [ReconciledOut(sale_id=id_, outcome=outcome) for id_, outcome in outcomes]
 
 
 @router.post("/sales/{sale_id}/reset", status_code=204)
-async def reset_sale(sale_id: uuid.UUID, session: SessionDep, strategy: StrategyDep) -> None:
-    await sales.reset_sale(session, strategy, sale_id)
+async def reset_sale(sale_id: uuid.UUID, session: SessionDep, resources: ResourcesDep) -> None:
+    await sales.reset_sale(session, resources.strategy, sale_id, resources.waiting_room)

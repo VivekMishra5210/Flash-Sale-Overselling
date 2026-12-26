@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 import random
+import secrets
 import subprocess
 import sys
 import time
@@ -22,12 +23,13 @@ import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
+from itertools import pairwise
 from typing import Any
 
 import httpx
 from redis.asyncio import Redis
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import (
@@ -35,22 +37,21 @@ from app.db.models import (
     Order,
     OutboxEvent,
     Payment,
-    Product,
     Reservation,
-    Sale,
-    Tenant,
 )
 from app.db.redis import create_redis
 from app.db.session import create_engine, create_sessionmaker
-from app.services.ledger import create_inventory
 from app.services.outbox import STREAM
+from app.services.waiting_room import ADMISSION_VALID, LONGEST_POLL_S
 from benchmark.chaos_stack import PORTS, REPOSITORY, ChaosStack
+from benchmark.sales import insert_sale
 
 DATABASE_URL = (
     f"postgresql+asyncpg://flashguard:flashguard@127.0.0.1:{PORTS['POSTGRES_PORT']}/flashguard"
 )
 REDIS_URL = f"redis://127.0.0.1:{PORTS['REDIS_PORT']}/0"
-APIS = [f"http://127.0.0.1:{PORTS[name]}" for name in ("API_PORT", "API_B_PORT")]
+APIS = [f"http://127.0.0.1:{PORTS[name]}" for name in ("API_PORT", "API_B_PORT", "API_C_PORT")]
+NGINX = f"http://127.0.0.1:{PORTS['NGINX_PORT']}"
 MOCK = f"http://127.0.0.1:{PORTS['MOCK_PAYMENT_PORT']}"
 ADMIN = {"X-Admin-Token": "dev-admin-token"}
 
@@ -60,6 +61,9 @@ ARRIVE_WITHIN_S = 6.0
 FAULT_AFTER_S = 2.0
 SETTLE_WITHIN_S = 90.0
 PROBE_UNITS = 100_000
+ADMIT_RATE = 10
+# All units are taken, and some buyers never pay: their holds end long after the run.
+GIVE_UP_WITHOUT_UNITS_S = 20
 
 # The reconciler keeps its normal 5 s rounds, because they are part of the recovery time. Asking the
 # provider normally begins after a minute; here sooner, or every run would take that much longer.
@@ -69,6 +73,8 @@ BASE = {
     "RECONCILE_INTERVAL_MS": "5000",
     "PAYMENT_CHECK_AFTER_S": "3",
     "PAYMENT_CHECK_INTERVAL_MS": "1000",
+    "WAITING_ROOMS": "on",
+    "ADMISSION_SECRET": secrets.token_urlsafe(48),  # a new one for every run
 }
 
 
@@ -81,6 +87,9 @@ class Scenario:
     settings: dict[str, str] = field(default_factory=dict)
     hold_ttl_s: int = 300
     expected_repairs: frozenset[str] = frozenset()
+    through_nginx: bool = False  # buyers use nginx and know nothing about containers
+    waiting_room: bool = False  # buyers queue first
+    loses_redis: bool = False
 
 
 @dataclass
@@ -92,6 +101,10 @@ class Promises:
     paying: set[str] = field(default_factory=set)  # the provider accepted the money
     given_up: set[str] = field(default_factory=set)  # began to pay, without success
     answers: Counter[str] = field(default_factory=Counter)
+    # How long buyers waited for a final answer to one thing they did, all repeats included.
+    waits: list[float] = field(default_factory=list)
+    # Waiting room: (when admitted, place on the ticket, buyer).
+    admitted: list[tuple[float, float, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -130,38 +143,56 @@ class Bench:
         self.promises = Promises()
         self.notes: dict[str, Any] = {}
         self.http = httpx.AsyncClient(
-            timeout=15, trust_env=False, limits=httpx.Limits(max_connections=400)
+            # Behind nginx longer than nginx itself waits (35 s), to see its answer.
+            timeout=40 if scenario.through_nginx else 15,
+            trust_env=False,
+            limits=httpx.Limits(max_connections=400),
         )
         self.current_api = 0
         self.finished = False
+        self.fault_at = self.lost_at = 0.0
         self.sold_at: list[float] = []
         self.max_waiting = 0
 
     # --- requests ---
 
     async def call(self, method: str, path: str, **kwargs: Any) -> httpx.Response | None:
-        """To the API that answered last; None if it does not answer. Then the other one is next."""
+        """What a buyer sends."""
+        if not self.scenario.through_nginx:
+            return await self.call_directly(method, path, **kwargs)
+        try:
+            return await self.http.request(method, NGINX + path, **kwargs)
+        except httpx.HTTPError:
+            return None
+
+    async def call_directly(self, method: str, path: str, **kwargs: Any) -> httpx.Response | None:
+        """To the API that answered last; None if it does not answer. Then the next one is asked."""
         chosen = self.current_api
         try:
             return await self.http.request(method, APIS[chosen] + path, **kwargs)
         except httpx.HTTPError:
             if self.current_api == chosen:
-                self.current_api = 1 - chosen
+                self.current_api = (chosen + 1) % len(APIS)
             return None
 
     async def admin(self, method: str, path: str) -> Any:
         """A container that was started a moment ago may not answer yet."""
         for _ in range(100):
-            response = await self.call(method, path, headers=ADMIN)
+            response = await self.call_directly(method, path, headers=ADMIN, timeout=5)
             if response is not None and response.status_code < 500:
                 response.raise_for_status()
                 return response.json() if response.content else None
             await asyncio.sleep(0.2)
         raise RuntimeError(f"no answer to {method} {path}")
 
-    async def until_final(self, method: str, path: str, buyer: str, **body: Any) -> httpx.Response:
+    async def until_final(
+        self, method: str, path: str, buyer: str, token: str | None = None, **body: Any
+    ) -> httpx.Response:
         """Repeat with the same key until there is an answer that repeating will not change."""
         headers = {"X-Customer-Id": buyer, "Idempotency-Key": f"{method}-{path}-{buyer}"[-200:]}
+        if token is not None:
+            headers["X-Admission-Token"] = token
+        began = time.monotonic()
         async with asyncio.timeout(SETTLE_WITHIN_S):
             while True:
                 response = await self.call(method, path, headers=headers, **body)
@@ -179,15 +210,55 @@ class Bench:
                         "RESERVATION_CONFLICT",
                     )
                 ):
+                    self.promises.waits.append(time.monotonic() - began)
                     return response
                 await asyncio.sleep(0.1 + random.random() * 0.2)
+
+    async def queue(self, sale_id: uuid.UUID, me: str) -> str | None:
+        """Join, and ask again exactly when told to. The token, or None if there is no hope left."""
+        path = f"/v1/sales/{sale_id}/queue"
+        headers = {"X-Customer-Id": me}
+        ticket: dict[str, Any] | None = None
+        without_units_since: float | None = None
+        async with asyncio.timeout(SETTLE_WITHIN_S):
+            while True:
+                if ticket is None:
+                    response = await self.call("POST", path, headers=headers)
+                else:
+                    await asyncio.sleep(ticket["poll_after_ms"] / 1000)
+                    url = f"{path}/{ticket['ticket_id']}"
+                    response = await self.call("GET", url, headers=headers)
+                body = {} if response is None else response.json()
+                said = "no answer" if response is None else body.get("code") or body["status"]
+                self.promises.answers[f"queue {said}"] += 1
+                if said in ("SOLD_OUT", "ADMISSION_EXPIRED"):
+                    return None
+                if response is None or response.is_error:
+                    await asyncio.sleep(1)
+                    continue
+                ticket = body
+                if said == "ADMITTED":
+                    until = datetime.fromisoformat(body["admission_expires_at"])
+                    place = float(body["ticket_id"].split(".")[0])
+                    admitted = (until - ADMISSION_VALID).timestamp()
+                    self.promises.admitted.append((admitted, place, me))
+                    return str(body["admission_token"])
+                if not body.get("detail"):
+                    without_units_since = None
+                elif without_units_since is None:
+                    without_units_since = time.monotonic()
+                elif time.monotonic() - without_units_since > GIVE_UP_WITHOUT_UNITS_S:
+                    return None
 
     async def buyer(self, sale_id: uuid.UUID, number: int) -> None:
         rng = random.Random(number)
         await asyncio.sleep(rng.random() * ARRIVE_WITHIN_S)
         me = f"buyer-{number}"
         path = f"/v1/sales/{sale_id}/reservations"
-        response = await self.until_final("POST", path, me, json={"quantity": 1})
+        token = None
+        if self.scenario.waiting_room and (token := await self.queue(sale_id, me)) is None:
+            return
+        response = await self.until_final("POST", path, me, token, json={"quantity": 1})
         if response.status_code != 201:
             return
         hold_id = str(response.json()["id"])
@@ -215,18 +286,18 @@ class Bench:
             await asyncio.sleep(0.2)
         self.promises.given_up.add(hold_id)
 
-    async def probe(self, sale_id: uuid.UUID) -> None:
+    async def probe(self, sale_id: uuid.UUID, name: int, pause_s: float) -> None:
         """Buys from a sale that never runs out, all the time."""
         number = 0
         while not self.finished:
             number += 1
-            buyer = f"probe-{number}"
+            buyer = f"probe-{name}-{number}"
             headers = {"X-Customer-Id": buyer, "Idempotency-Key": buyer}
             path = f"/v1/sales/{sale_id}/reservations"
             answer = await self.call("POST", path, json={"quantity": 1}, headers=headers)
             if answer is not None and answer.status_code == 201:
                 self.sold_at.append(time.monotonic())
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(pause_s)
 
     async def watch_stream(self) -> None:
         while not self.finished:
@@ -238,34 +309,12 @@ class Bench:
 
     # --- the database ---
 
-    async def new_sale(self, units: int, hold_ttl_s: int) -> uuid.UUID:
-        sale_id, tenant_id, product_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-        now = datetime.now(UTC)
-        async with self.sessions() as session, session.begin():
-            await session.execute(
-                insert(Tenant).values(
-                    id=tenant_id, name="Chaos", api_key_hash=tenant_id.hex, rate_limit_per_sec=1000
-                )
-            )
-            await session.execute(
-                insert(Product).values(
-                    id=product_id, tenant_id=tenant_id, sku="C", name="Chaos", price_paise=1000
-                )
-            )
-            await session.execute(
-                insert(Sale).values(
-                    id=sale_id,
-                    tenant_id=tenant_id,
-                    product_id=product_id,
-                    total_units=units,
-                    per_customer_limit=1,
-                    hold_ttl_seconds=hold_ttl_s,
-                    status="LIVE",
-                    starts_at=now - timedelta(minutes=1),
-                    ends_at=now + timedelta(hours=6),
-                )
-            )
-            await create_inventory(session, sale_id=sale_id, tenant_id=tenant_id, units=units)
+    async def new_sale(
+        self, units: int, hold_ttl_s: int, admit_rate: int | None = None
+    ) -> uuid.UUID:
+        sale_id = await insert_sale(
+            self.sessions, units=units, hold_ttl_s=hold_ttl_s, admit_rate=admit_rate
+        )
         # Puts the stock into Redis, if that is where the strategy keeps it.
         await self.admin("POST", f"/admin/sales/{sale_id}/reset")
         return sale_id
@@ -364,21 +413,79 @@ class Bench:
             int(fields["event_id"]) for _, fields in await self.redis.xrange(STREAM)
         )
         # After C1b the older ones are gone: the stream is no archive, the table is.
-        if self.scenario.id != "C1b" and (gone := events - set(published)):
+        if not self.scenario.loses_redis and (gone := events - set(published)):
             found.append(f"{len(gone)} outbox events never reached the stream")
         self.notes["outbox_copies"] = sum(published[id_] - 1 for id_ in events if published[id_])
         return found
 
+    # --- the waiting room and nginx ---
+
+    def unfair_admissions(self) -> list[str]:
+        """In the order of their places, never faster than the rate, not too soon after a loss."""
+        admitted = sorted(self.promises.admitted)
+        times = [moment for moment, _, _ in admitted]
+        found = []
+        if sorted(admitted, key=lambda entry: entry[1]) != sorted(
+            admitted, key=lambda entry: (entry[0], entry[1])
+        ):
+            found.append("buyers were admitted in the wrong order")
+        for first in times:
+            if (many := sum(first <= t < first + 1 for t in times)) > 2 * ADMIT_RATE + 1:
+                found.append(f"{many} buyers admitted within a second")
+                break
+        if self.scenario.loses_redis:
+            # Those admitted just before may not know it yet. They queue again, at their old place.
+            pause = min((t for t in times if t > self.lost_at), default=0) - self.lost_at
+            if pause < LONGEST_POLL_S:
+                found.append(f"admitted again {pause:.1f} s after the queue was lost")
+            self.notes["admitted_again_after_s"] = round(pause, 1)
+        self.notes["admitted"] = len(admitted)
+        self.notes["longest_pause_in_admission_s"] = round(
+            max((b - a for a, b in pairwise(times)), default=0), 2
+        )
+        return found
+
+    def repeated_posts(self, log: str) -> list[str]:
+        """nginx may ask a second container only if the request had not been sent to the first."""
+        repeated = failed = 0
+        last_failure = self.fault_at
+        for line in log.splitlines():
+            if not line.startswith("{"):
+                continue
+            entry = json.loads(line)
+            moment = datetime.fromisoformat(entry["time"]).timestamp()
+            if moment < int(self.fault_at):
+                continue
+            connected = [part.strip() != "-" for part in entry["connect_seconds"].split(",")]
+            statuses = [part.strip() for part in entry["container_status"].split(",")]
+            if entry["method"] == "POST" and any(connected[:-1]):
+                repeated += 1
+            if any(status in ("502", "504") for status in statuses):
+                failed += 1
+                last_failure = max(last_failure, moment)
+        self.notes["nginx"] = {
+            "requests_that_met_the_dead_container": failed,
+            "last_one_after_s": round(last_failure - self.fault_at, 1),
+        }
+        return [f"{repeated} POSTs were sent to two containers"] if repeated else []
+
     # --- the run ---
 
     async def run(self) -> Result:
-        sale_id = await self.new_sale(UNITS, self.scenario.hold_ttl_s)
+        rate = ADMIT_RATE if self.scenario.waiting_room else None
+        sale_id = await self.new_sale(UNITS, self.scenario.hold_ttl_s, rate)
         probe_sale = await self.new_sale(PROBE_UNITS, 300)
-        background = [asyncio.create_task(self.probe(probe_sale))]
+        # Behind nginx several, because one of them may be stuck with the frozen container for long.
+        # A gap is when nobody can buy.
+        probes = 5 if self.scenario.through_nginx else 1
+        background = [
+            asyncio.create_task(self.probe(probe_sale, n, 0.05 * probes)) for n in range(probes)
+        ]
         background.append(asyncio.create_task(self.watch_stream()))
         buyers = [asyncio.create_task(self.buyer(sale_id, n)) for n in range(BUYERS)]
         await asyncio.sleep(FAULT_AFTER_S)
         try:
+            self.fault_at = time.time()
             await self.scenario.fault(self)
             await asyncio.gather(*buyers)
             began = time.monotonic()
@@ -408,8 +515,19 @@ class Bench:
         found = {f"{report['kind']} {report['action']}" for report in drift}
         if found != self.scenario.expected_repairs:
             problems.append(f"drift {found}, expected {set(self.scenario.expected_repairs)}")
+        if self.scenario.waiting_room:
+            problems += self.unfair_admissions()
+        if self.scenario.through_nginx:
+            problems += self.repeated_posts(await asyncio.to_thread(self.stack.logs, "nginx"))
+        waits = sorted(self.promises.waits)
+        self.notes["buyers_waited_s"] = {
+            "requests": len(waits),
+            "median": round(waits[len(waits) // 2], 3),
+            "longer_than_1_s": sum(wait > 1 for wait in waits),
+            "longest": round(waits[-1], 2),
+        }
         orders = self.notes.pop("orders", {})
-        gaps = [b - a for a, b in zip(self.sold_at, self.sold_at[1:], strict=False)]
+        gaps = [b - a for a, b in pairwise(self.sold_at)]
         return Result(
             scenario=self.scenario.id,
             strategy=self.strategy,
@@ -439,9 +557,23 @@ def kill_for(service: str, seconds: float) -> Callable[[Bench], Awaitable[None]]
     return fault
 
 
+async def stop_politely(bench: Bench) -> None:
+    await asyncio.to_thread(bench.stack.stop, "api")
+    await asyncio.sleep(3)
+    await asyncio.to_thread(bench.stack.start, "api")
+
+
+async def freeze(bench: Bench) -> None:
+    """Longer than nginx waits for an answer. Afterwards it wakes up and goes on where it was."""
+    await asyncio.to_thread(bench.stack.pause, "api")
+    await asyncio.sleep(45)
+    await asyncio.to_thread(bench.stack.unpause, "api")
+
+
 async def lose_redis(bench: Bench) -> None:
     await asyncio.to_thread(bench.stack.kill, "redis")
     await asyncio.to_thread(bench.stack.delete_redis_data)
+    bench.lost_at = time.time()
     await asyncio.sleep(1)
     await asyncio.to_thread(bench.stack.start, "redis")
 
@@ -459,6 +591,10 @@ async def nothing(_: Bench) -> None:
 
 
 REDIS_ONLY = ("redis_lua",)
+BEHIND_NGINX: dict[str, Any] = {
+    "through_nginx": True,
+    "settings": {"MOCK_WEBHOOK_URL": "http://nginx:8080/v1/webhooks/payments/mock"},
+}
 SCENARIOS = [
     Scenario("C1", "kill Redis, start it after 5 s", kill_for("redis", 5), REDIS_ONLY),
     Scenario(
@@ -467,6 +603,16 @@ SCENARIOS = [
         lose_redis,
         REDIS_ONLY,
         expected_repairs=frozenset({"STOCK_MISSING REPAIRED"}),
+        loses_redis=True,
+    ),
+    Scenario(
+        "C1q",
+        "C1b while buyers wait in a queue",
+        lose_redis,
+        REDIS_ONLY,
+        expected_repairs=frozenset({"STOCK_MISSING REPAIRED"}),
+        waiting_room=True,
+        loses_redis=True,
     ),
     Scenario(
         "C2",
@@ -474,7 +620,11 @@ SCENARIOS = [
         kill_for("stream_persister", 10),
         REDIS_ONLY,
     ),
-    Scenario("C3", "kill one of two API containers, start it after 10 s", kill_for("api", 10)),
+    Scenario("C3", "kill one of three API containers, start it after 10 s", kill_for("api", 10)),
+    Scenario("C3k", "C3 behind nginx", kill_for("api", 10), **BEHIND_NGINX),
+    Scenario("C3s", "stop one of three API containers behind nginx", stop_politely, **BEHIND_NGINX),
+    Scenario("C3f", "freeze one of three API containers for 45 s", freeze, **BEHIND_NGINX),
+    Scenario("C8", "kill the admitter for 8 s", kill_for("admitter", 8), waiting_room=True),
     Scenario(
         "C5",
         "kill expiry_worker for 8 s while holds expire",
@@ -513,7 +663,7 @@ async def run_all(args: argparse.Namespace) -> list[Result]:
     chosen = [s for s in SCENARIOS if not args.scenarios or s.id in args.scenarios]
     stack = ChaosStack()
     engine = create_engine(DATABASE_URL, pool_size=5)
-    sessions = create_sessionmaker(engine)
+    sessions = create_sessionmaker(engine, every_merchant=True)
     results = []
     migrated = False
     try:
@@ -559,7 +709,7 @@ def show(result: Result) -> None:
         f"  longest gap {result.longest_gap_s:>5} s  settled after {result.settled_after_s:>5} s"
         f"  events waiting {result.max_waiting_events:>4}  paid {result.sold:>2}"
         f"  refunds {result.paid_late_or_refunded:>2}  copies {result.outbox_copies}"
-        f"  drift {dict(drift) or 'none'}\n"
+        f"  drift {dict(drift) or 'none'}\n    {result.notes}\n"
     )
     for problem in result.problems:
         sys.stdout.write(f"    {problem}\n")

@@ -44,6 +44,7 @@ from app.db.models import (
     StreamPosition,
 )
 from app.db.redis import UnsafeRedisSettings
+from app.db.session import every_merchant_session
 from app.services.drift import (
     Drift,
     Promise,
@@ -96,7 +97,7 @@ async def only_reconciler(
     key = (RECONCILER_LOCK, func.hashtext(str(sale_id)))
     async with (
         engine.connect() as connection,
-        AsyncSession(bind=connection, expire_on_commit=False) as session,
+        every_merchant_session(connection) as session,
     ):
         async with session.begin():
             locked = await session.scalar(select(func.pg_try_advisory_lock(*key)))
@@ -192,7 +193,7 @@ async def reconcile_sale(
 ) -> Outcome:
     """Find drift and repair what may be repaired. `thorough`: compare every reservation in Redis
     now, however recently that was done."""
-    async with AsyncSession(engine, expire_on_commit=False) as session:
+    async with every_merchant_session(engine) as session:
         async with session.begin():
             epoch = await session.scalar(select(Sale.stock_epoch).where(Sale.id == sale_id))
         if isinstance(strategy, RedisLuaStrategy) and epoch is not None:

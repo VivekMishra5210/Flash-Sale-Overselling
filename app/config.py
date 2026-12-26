@@ -23,6 +23,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",  # .env also holds Compose-only variables
+        hide_input_in_errors=True,  # an error about a secret must not show it
     )
 
     environment: Environment = "dev"
@@ -55,6 +56,8 @@ class Settings(BaseSettings):
     # The outbox relay: how often it looks for new events, and events per transaction.
     outbox_interval_ms: int = Field(default=500, ge=10, le=60_000)
     outbox_batch_size: int = Field(default=100, ge=1, le=1000)
+    # The admitter: pause between rounds. The rate of a sale does not depend on it.
+    admit_interval_ms: int = Field(default=500, ge=10, le=1000)
     scheduler_interval_ms: int = Field(default=1000, ge=10, le=60_000)
     # The expiry worker also deletes idempotency keys older than this. Until then a repeated
     # request gets its original answer.
@@ -79,6 +82,13 @@ class Settings(BaseSettings):
     razorpay_key_id: str = ""
     razorpay_key_secret: SecretStr = SecretStr("")
     razorpay_webhook_secret: SecretStr = SecretStr("")
+
+    # Waiting rooms (ADR-0007). On: the API needs `admission_secret`, at least 32 bytes, the same in
+    # every container, and does not start without it. There is no default on purpose.
+    waiting_rooms: bool = False
+    admission_secret: SecretStr = SecretStr("")
+    # Buyers waiting per sale. Made-up customer ids must not fill the Redis that holds the stock.
+    queue_max_waiting: int = Field(default=100_000, ge=1, le=1_000_000)
 
     # Unset or empty = the /admin routes do not exist.
     admin_token: SecretStr | None = None

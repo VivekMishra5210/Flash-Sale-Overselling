@@ -10,8 +10,8 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 7 (outbox relay, reconciliation, chaos), branch `phase-7-reconcile-chaos`: complete 2026-12-25, waiting for the
-  owner's review and push. Report: `docs/phases/phase-7.md`.
+- **Current phase:** Phase 8 (merchant separation, rate limits, waiting room, three containers), branch `phase-8-scale-waiting-room`: built
+  2026-12-25, waiting for the owner's review. Report: `docs/phases/phase-8.md`.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
@@ -19,8 +19,9 @@ run behind one interface so the same load test compares them. The owner builds i
   Phase 4 (Idempotency): merged into `main` (PR #5), CI green (confirmed 2026-12-23).
   Phase 5 (Orders + payments): merged into `main` (PR #6), CI green (confirmed 2026-12-24).
   Phase 6 (Redis + Lua strategy): merged into `main` (PR #7), CI green (confirmed 2026-12-25). Core tier complete.
-- **Still open from Phase 5:** the manual Razorpay test-mode run, by the owner (steps in `docs/phases/phase-5.md`). **Must be done before Phase 9** (D51).
-- **Next step:** the owner runs `make migrate`, reviews Phase 7 and pushes it. Then the plan for Phase 8, only after confirmation.
+  Phase 7 (Outbox relay, reconciliation, chaos): merged into `main` (PR #8), CI green (confirmed 2026-12-25).
+- **Still open from Phase 5:** the manual Razorpay test-mode run, by the owner (steps in `docs/phases/phase-5.md`, now with 7b). **Must be done before Phase 9** (D51).
+- **Next step:** the owner reviews and merges Phase 8 and does the manual Razorpay run. Then a plan for Phase 9.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -42,6 +43,10 @@ Dev: WSL2 + Docker Desktop (WSL backend), repo inside the WSL filesystem. Uvicor
 | Check a sale's invariants from Postgres, and from Redis if it owns the stock (real) | `uv run python -m benchmark.invariant [SALE_ID]` |
 | Benchmarks (Phase 9) | `make bench` · `make bench-all` · `make report` (writes `docs/benchmarks.md`) |
 | Chaos (real; own Compose project and ports, needs no `make up`) | `make chaos` · `make chaos ARGS="C1b --strategy redis_lua --repeat 3"` |
+| Three API containers behind nginx, port 8080 (real) | `make scale` |
+| Waiting rooms (real; off by default) | `WAITING_ROOMS=on` and `ADMISSION_SECRET` in `.env`, see `.env.example` |
+| Another merchant with an API key (real) | `uv run python -m scripts.create_tenant --help` |
+| 1 against 3 containers · 10,000 waiting buyers (real; own stack) | `uv run python -m benchmark.scale compare` (or `local-lock`) · `uv run python -m benchmark.waiting_room` |
 | Look for drift now, and repair (real) | `POST /admin/reconcile?sale_id=…` with `X-Admin-Token` |
 
 ## 5. Architecture map
@@ -49,20 +54,21 @@ Layering rule: **routes (thin) → services (business logic) → strategies / DB
 Every worker is a **separate process/container**, never a thread in the API.
 
 - `app/main.py`: app factory, routers, lifespan · `app/config.py`: pydantic-settings (only config source)
-- `app/core/`: problem+json errors, security (API key hash, admin token, JWT), structlog + request_id
-- `app/db/`: async session, Redis client, SQLAlchemy models
+- `app/core/`: problem+json errors, security (API key hash, admin token, JWT), structlog + request_id,
+  `admission.py` (signs places, tickets, admission tokens)
+- `app/db/`: async session, `merchant.py` (the second net between merchants), Redis client, SQLAlchemy models
 - `app/schemas/`: Pydantic request/response models
 - `app/api/`: deps, health, admin, `v1/` routes (products, sales, queue, reservations, orders, webhooks)
 - `app/strategies/`: `InventoryStrategy` protocol (`base.py`), one file per strategy, `factory.py` (`INVENTORY_STRATEGY` env)
-- `app/lua/`: `create.lua`, `reserve.lua`, `end_hold.lua` (sell, release, expire), `trim.lua`, `snapshot.lua`, `restore.lua`; `rate_limit.lua` in Phase 8.
-  Called only through `app/strategies/redis_stock.py`
+- `app/lua/`: `create.lua`, `reserve.lua`, `end_hold.lua` (sell, release, expire), `trim.lua`, `snapshot.lua`, `restore.lua`, called only through
+  `app/strategies/redis_stock.py`; `queue_enter.lua`, `queue_poll.lua`, `queue_admit.lua` (`waiting_room.py`); `rate_limit.lua`
 - `app/services/`: sales, reservations (hold state machine), checkout, ledger, idempotency, waiting_room, rate_limit, outbox, `payments/`,
   `stream.py` (applies the events of `redis_lua` to Postgres), `drift.py` (finds drift), `reconcile.py` (repairs it), `payments/polling.py` (asks the provider)
 - `app/observability/metrics.py`: Prometheus metrics
 - `workers/`: sale_scheduler, admitter, expiry_worker, stream_persister, outbox_relay, reconciler (+ `common.py` run loop)
 - `mock_payment/`: separate FastAPI service (port 8001) with latency/failure/duplicate/delayed-webhook knobs (`MOCK_*` env);
   imports nothing from `app/`
-- `benchmark/`: burst, locustfile, scenarios, run_all, invariant, chaos (`chaos_stack.py`: the only code that may touch its containers), report, `results/`
+- `benchmark/`: burst, locustfile, scenarios, run_all, invariant, chaos (`chaos_stack.py`: the only code that may touch its containers), scale, waiting_room, load (several client processes), report, `results/`
 - `tests/`: `unit/`, `concurrency/`, `integration/`
 - `migrations/`: Alembic · `infra/`: nginx, prometheus, grafana · `scripts/seed.py`
 - `docs/`: `plan.md`, `architecture.md`, `benchmarks.md` (generated), `decisions/` (ADRs)
@@ -102,6 +108,12 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 - `redis_lua` (ADR-0002): Redis is always called before Postgres commits, and every script is safe to repeat. Only `stream_persister` moves the
   counters and ledger of such a sale, and the reconciler while the sale is paused; only the webhook writes `CONFIRMED`. Save the reservation id before calling Redis.
 - `sales.stock_epoch` says who owns the stock: empty = Postgres. Every Postgres query that ends or takes holds must check it (`in_postgres()`).
+- A session of the API sees no merchant's data until `limit_to` / `one_merchant` / `all_merchants` (ADR-0008). A new route must be classified in `tests/routes.py`; a new
+  use of `all_merchants` must be added to the list in `test_merchant_separation.py`. Every query still filters by itself.
+- The waiting room never decides who gets a unit. An existing idempotent answer comes before every check of the token; an expired token never begins anything (ADR-0007).
+- No poll answer may exceed `LONGEST_POLL_S`, and `PAUSE_AFTER_LOSS` must stay longer than it. The queue's keys do not depend on `stock_epoch`.
+- `ADMISSION_SECRET` has no default anywhere; the API does not start without it when `WAITING_ROOMS=on`. Tests and benchmarks make a random one.
+- nginx: never `non_idempotent`. No transaction of the API may pause for 5 s (`IDLE_IN_TRANSACTION_S`): Postgres ends it.
 - Anything unclear about Redis stock is `503 STOCK_UNAVAILABLE`, never "sold out". Only the reconciler rebuilds stock, in a new epoch, after subtracting every
   promise (D53, ADR-0006).
 - Whatever saves a result of `redis_lua` (reserve, checkout, release, payment) calls `strategy.require_open()` in that same transaction: right epoch, not paused.
@@ -142,8 +154,10 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
     fixes `51a - …`. Stop before the manual Razorpay run.
   - **Exception, Phase 6 only, now over** (owner, 2026-12-24): the same rules on branch `phase-6-redis-lua`, messages `61 - …` to `69 - …`,
     fixes `61a - …`. If something differs from the plan, take the option that keeps every invariant safe and record it here and in an ADR.
-  - **Exception, Phase 7 only** (owner, 2026-12-25): the same rules on branch `phase-7-reconcile-chaos`, messages `71 - …` to `79 - …`,
+  - **Exception, Phase 7 only, now over** (owner, 2026-12-25): the same rules on branch `phase-7-reconcile-chaos`, messages `71 - …` to `79 - …`,
     fixes `71a - …`.
+  - **Exception, Phase 8 only** (owner, 2026-12-25): the same rules on branch `phase-8-scale-waiting-room`, messages `81 - …` to `89 - …`,
+    fixes `81a - …`.
 - Never write code for a phase that hasn't been approved, and never start the next phase without the owner's confirmation.
 - Never use SQLite, or fake/mock Postgres or Redis, in tests: always real Postgres + Redis. (Mocking the
   *payment provider* is expected: the `mock_payment` service and locally signed fake webhooks.)
@@ -165,6 +179,8 @@ Written:
 - 0004: Payments: webhooks as claims, late payments, refunds (`0004-late-payments.md`)
 - 0002: `redis_lua`: Redis owns the stock, Postgres follows; crashes, one persister, durability (`0002-redis-owns-the-stock.md`)
 - 0006: Finding and repairing drift, the epoch fence, asking the provider, the outbox (`0006-reconciliation-and-outbox.md`)
+- 0007: Waiting room: signed places, admission, the order of the checks (`0007-waiting-room.md`)
+- 0008: Merchants kept apart twice, rate limit, nginx and three containers (`0008-merchants-and-scaling.md`)
 
 Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D1 Idempotency keys scoped by (tenant_id, customer_id, key).
@@ -243,6 +259,25 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D58 (2026-12-25, by Claude) `orders.review_reason` marks an order for a person after 48 h. It is still paid normally if the money arrives after all. → ADR-0006
 - D59 (2026-12-25, by Claude) Logged exceptions no longer contain local variables: these included both Razorpay secrets.
 - D60 (2026-12-25, by Claude) A sale is reconciled until 24 h (`IDEMPOTENCY_RETENTION_HOURS`) after its end.
+
+- D61 (2026-12-25) Merchants are kept apart by a filter in the session and by tests, not by row-level security. → ADR-0008
+- D62 (2026-12-25) Only the merchant API counts for the rate limit, and without Redis it lets requests through. → ADR-0008
+- D63 (2026-12-25) `X-Customer-Id` stays unverified, and buyer endpoints have no rate limit: known limits, stated openly. → ADR-0007
+- D64 (2026-12-25) The API signs the admission token, not the admitter, and tickets carry their place. → ADR-0007
+- D65 (2026-12-25) PyJWT and `nginx:1.30-alpine`; `ADMISSION_SECRET` without a default. → ADR-0007
+- D66 (2026-12-25) The sold-out fast path is the poll; a reserve still looks its key up first. → ADR-0007
+- D67 (2026-12-25) Three containers are an extra (`make scale`), not the default. → ADR-0008
+- D68 (2026-12-25, by Claude) `least_conn` instead of taking turns, so a frozen container gets few requests. → ADR-0008
+- D69 (2026-12-25, by Claude) Postgres ends a transaction of the API that pauses for 5 s: a frozen container must not keep row locks. → ADR-0008
+- D70 (2026-12-25, by Claude) An expired token may take over a crashed `redis_lua` request only if Redis knows its reservation. → ADR-0007
+- D71 (2026-12-25, by Claude) 35 s without admission after a lost queue: 30 s for the polls, 5 s for a clock that is corrected. → ADR-0007
+
+Phase 8 notes (small, reversible; no ADR):
+- On the owner's laptop (WSL) the wall clock jumps about 1.3 s forward every 30 s, because the monotonic clock runs too slow. Tests about rates must use Redis's clock.
+  All durations measured there are about 4% too short; comparisons are not affected.
+- `tests/integration/test_nginx.py` starts its own nginx containers, so `make test` needs Docker (it needed it already for `make up`).
+- After a change of `infra/nginx/nginx.conf`, a running nginx container must be recreated.
+- `make test` while three containers are under load can run out of Postgres connections.
 
 Phase 7 notes (small, reversible; no ADR):
 - Outcomes of a check: `OK`, `REPAIRED`, `REPORTED`, `DISMISSED` (false alarm), `RESUMED`, `UNFINISHED` (stays paused, next round), `BUSY`, `SKIPPED`, `UNAVAILABLE`.

@@ -40,6 +40,7 @@ from app.strategies.base import (
     SaleClosed,
     SoldOut,
     StockUnavailable,
+    UnitsLeft,
 )
 from app.strategies.queries import upsert_reservations
 from app.strategies.redis_stock import (
@@ -304,6 +305,21 @@ class RedisLuaStrategy(InventoryStrategy):
     async def expire_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> bool:
         changed, _ = await self._end_open_hold(session, reservation_id, HoldStatus.EXPIRED)
         return changed
+
+    async def knows_reservation(self, stock_epoch: uuid.UUID, reservation_id: uuid.UUID) -> bool:
+        async with self._in_redis() as stock:
+            [status] = await stock.statuses_in(stock_epoch, [reservation_id])
+        return status is not None
+
+    async def units_left(self, session: AsyncSession, sale_id: uuid.UUID) -> UnitsLeft | None:
+        epoch = await session.scalar(
+            select(Sale.stock_epoch).where(Sale.id == sale_id, Sale.stock_paused_at.is_(None))
+        )
+        if epoch is None:
+            return None
+        async with self._in_redis() as stock:
+            counters = await stock.counters(epoch)
+        return UnitsLeft(counters.available, counters.held) if counters else None
 
     async def persist_hold(self, session: AsyncSession, reservation_id: uuid.UUID) -> None:
         async with self._in_redis() as stock:

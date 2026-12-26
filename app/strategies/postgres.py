@@ -24,7 +24,7 @@ from app.db.models import (
     hold_is_live,
     hold_is_overdue,
 )
-from app.strategies.base import InventoryStrategy
+from app.strategies.base import InventoryStrategy, UnitsLeft
 from app.strategies.queries import change_sale_status
 
 
@@ -118,6 +118,16 @@ class PostgresStrategy(InventoryStrategy):
                 .execution_options(synchronize_session=False)
             )
         ).one_or_none()
+
+    async def units_left(self, session: AsyncSession, sale_id: uuid.UUID) -> UnitsLeft | None:
+        row = (
+            await session.execute(
+                select(Inventory.available, Inventory.held)
+                .join(Sale, Sale.id == Inventory.sale_id)
+                .where(Inventory.sale_id == sale_id, Sale.stock_epoch.is_(None))
+            )
+        ).one_or_none()
+        return UnitsLeft(row.available, row.held) if row else None
 
     async def sales_with_due_holds(self, session: AsyncSession) -> list[uuid.UUID]:
         return list(

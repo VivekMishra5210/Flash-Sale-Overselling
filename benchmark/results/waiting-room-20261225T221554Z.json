@@ -1,0 +1,83 @@
+{
+ "buyers": 10000,
+ "admit_rate": 50,
+ "strategy": "redis_lua",
+ "polls": {
+  "before the start, per second": 333.7,
+  "during the sale, per second": 312.3,
+  "busiest second": 729
+ },
+ "poll_s": {
+  "count": 52695,
+  "p50": 0.0022,
+  "p95": 0.0045,
+  "p99": 0.0074,
+  "max": 0.0956
+ },
+ "join_s": {
+  "count": 10000,
+  "p50": 0.0104,
+  "p95": 0.0262,
+  "p99": 0.1559,
+  "max": 0.2165
+ },
+ "reserve_s": {
+  "count": 3622,
+  "p50": 0.0153,
+  "p95": 0.0249,
+  "p99": 0.0351,
+  "max": 0.0741
+ },
+ "admitted_per_second": 48.3,
+ "knows_after_s": {
+  "count": 3622,
+  "p50": 0.7663,
+  "p95": 1.9077,
+  "p99": 3.0849,
+  "max": 3.4372
+ },
+ "nginx_requests_per_second": {
+  "only polls": 375.8,
+  "during the sale": 394.6
+ },
+ "postgres_transactions_per_second": {
+  "nobody there": 12.5,
+  "only polls": 13.6,
+  "during the sale": 178.6
+ },
+ "cores": {
+  "only polls": {
+   "api": 0.27,
+   "api_b": 0.28,
+   "api_c": 0.28,
+   "nginx": 0.09,
+   "redis": 0.05,
+   "postgres": 0.02,
+   "admitter": 0.01
+  },
+  "during the sale": {
+   "api": 0.44,
+   "api_b": 0.44,
+   "api_c": 0.44,
+   "nginx": 0.1,
+   "redis": 0.07,
+   "postgres": 0.13,
+   "admitter": 0.01
+  }
+ },
+ "requests_counted_by_nginx": 66358,
+ "requests_counted_by_buyers": 66317,
+ "answers": {
+  "join: 201 WAITING": 10000,
+  "poll: 200 ADMITTED": 3622,
+  "poll: 200 WAITING": 49073,
+  "reserve: 201 HELD": 3622
+ },
+ "client_cpu": [
+  0.03,
+  0.03,
+  0.03,
+  0.03
+ ],
+ "invariants_ok": true
+}

@@ -40,7 +40,7 @@ async def seed(rotate_key: bool) -> None:
 
     engine = create_engine(get_settings().database_url, pool_size=1)
     try:
-        async with create_sessionmaker(engine)() as session, session.begin():
+        async with create_sessionmaker(engine, every_merchant=True)() as session, session.begin():
             new_tenant = await session.scalar(
                 insert(Tenant)
                 .values(

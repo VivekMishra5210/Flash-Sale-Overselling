@@ -4,7 +4,7 @@ COMPOSE := docker compose --profile core
 # Runs of the concurrency suite in `make test-concurrency`.
 REPEAT ?= 20
 
-.PHONY: help up down logs migrate seed burst chaos test test-concurrency lint fmt typecheck
+.PHONY: help up scale down logs migrate seed burst chaos test test-concurrency lint fmt typecheck
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -12,8 +12,13 @@ help:  ## List targets
 up:  ## Build and start postgres, redis, api and workers; wait until healthy
 	$(COMPOSE) up -d --build --wait
 
+# Every API container may open 21 Postgres connections: three and the workers together 70 of 97.
+scale:  ## Like `up`, with three API containers behind nginx on port 8080
+	MOCK_WEBHOOK_URL=http://nginx:8080/v1/webhooks/payments/mock \
+		$(COMPOSE) --profile scale up -d --build --wait
+
 down:  ## Stop the stack (data volume kept)
-	$(COMPOSE) down
+	$(COMPOSE) --profile scale down
 
 logs:  ## Follow logs of all services
 	$(COMPOSE) logs -f --tail=200

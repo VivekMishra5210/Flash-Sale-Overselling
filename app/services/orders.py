@@ -8,6 +8,7 @@ from sqlalchemy import CursorResult, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.db.merchant import all_merchants
 from app.db.models import Order, OrderStatus, Reservation, ReservationStatus, Sale
 from app.schemas.orders import OrderResponse
 from app.strategies.base import InventoryStrategy
@@ -26,10 +27,12 @@ def late_reservation_id(order_id: uuid.UUID) -> uuid.UUID:
 async def get_order(
     session: AsyncSession, *, order_id: uuid.UUID, customer_id: str
 ) -> OrderResponse:
-    async with session.begin():
-        order = await session.scalar(
-            select(Order).where(Order.id == order_id, Order.customer_id == customer_id)
-        )
+    # Buyers name no merchant. The order's random id and the customer id together are the filter.
+    with all_merchants(session):
+        async with session.begin():
+            order = await session.scalar(
+                select(Order).where(Order.id == order_id, Order.customer_id == customer_id)
+            )
     if order is None:  # someone else's order gets the same answer: do not reveal that it exists
         raise AppError(
             code="ORDER_NOT_FOUND",

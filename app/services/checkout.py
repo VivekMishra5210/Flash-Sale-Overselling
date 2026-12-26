@@ -7,6 +7,7 @@ reservation has one order (UNIQUE), and the provider returns the same order for 
 
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 import structlog
 from sqlalchemy import select, update
@@ -14,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, Rejection
+from app.db.merchant import all_merchants, one_merchant
 from app.db.models import (
     Order,
     OrderStatus,
@@ -60,10 +62,24 @@ async def start_checkout(
     customer_id: str,
     idempotency_key: str,
 ) -> StartedCheckout:
+    with all_merchants(session):  # whose reservation is it?
+        hold = await _find_hold(session, strategy, reservation_id)
+    if hold is None or hold.customer_id != customer_id:
+        raise reservation_not_found(reservation_id)
+    structlog.contextvars.bind_contextvars(sale_id=str(hold.sale_id), tenant_id=str(hold.tenant_id))
+    with one_merchant(session, hold.tenant_id):
+        return await _start_checkout(
+            session, strategy, provider, reservation_id, customer_id, idempotency_key, hold
+        )
+
+
+async def _find_hold(
+    session: AsyncSession, strategy: InventoryStrategy, reservation_id: uuid.UUID
+) -> Any:
     async with session.begin():
         # With redis_lua the row may not be in Postgres yet, or not up to date.
         await strategy.persist_hold(session, reservation_id)
-        hold = (
+        return (
             await session.execute(
                 select(
                     Reservation.sale_id,
@@ -75,10 +91,17 @@ async def start_checkout(
                 .where(Reservation.id == reservation_id)
             )
         ).one_or_none()
-    if hold is None or hold.customer_id != customer_id:
-        raise reservation_not_found(reservation_id)
-    structlog.contextvars.bind_contextvars(sale_id=str(hold.sale_id), tenant_id=str(hold.tenant_id))
 
+
+async def _start_checkout(
+    session: AsyncSession,
+    strategy: InventoryStrategy,
+    provider: PaymentProvider,
+    reservation_id: uuid.UUID,
+    customer_id: str,
+    idempotency_key: str,
+    hold: Any,
+) -> StartedCheckout:
     # Transaction 1: the lease.
     lease = await idempotency.acquire_lease(
         session,

@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.db.merchant import all_merchants, one_merchant
 from app.db.models import (
     Order,
     OrderStatus,
@@ -112,18 +113,34 @@ async def apply_event(
         provider_order_id=event.provider_order_id,
     )
     # Read first, because the guard needs the sale. An order's sale never changes.
-    async with session.begin():
-        sale_id = await session.scalar(
-            select(Order.sale_id).where(
-                Order.provider == provider_name, Order.provider_order_id == event.provider_order_id
-            )
-        )
-    if sale_id is None:
+    with all_merchants(session):  # the provider does not name our merchant: it is the order's
+        async with session.begin():
+            owner = (
+                await session.execute(
+                    select(Order.sale_id, Order.tenant_id).where(
+                        Order.provider == provider_name,
+                        Order.provider_order_id == event.provider_order_id,
+                    )
+                )
+            ).one_or_none()
+    if owner is None:
         # Money may have moved for something we do not know. Never answer 2xx to that.
         log.error("webhook_for_unknown_order", kind=event.kind)
         raise AppError(code="ORDER_NOT_FOUND", status=404, title="Unknown provider order")
 
     # Transaction: event id + payment + order + reservation + counters + ledger + outbox.
+    with one_merchant(session, owner.tenant_id):
+        await _apply(session, strategy, provider_name, event, owner.sale_id, log)
+
+
+async def _apply(
+    session: AsyncSession,
+    strategy: InventoryStrategy,
+    provider_name: str,
+    event: PaymentEvent,
+    sale_id: uuid.UUID,
+    log: structlog.stdlib.BoundLogger,
+) -> None:
     async with strategy.guard(sale_id), session.begin():
         # A concurrent delivery of the same event waits here until this transaction ends.
         new = await session.scalar(

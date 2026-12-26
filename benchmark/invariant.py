@@ -27,7 +27,7 @@ async def load_report(sale_id: uuid.UUID) -> InvariantReport | None:
     engine = create_engine(settings.database_url, pool_size=1)
     redis = create_redis(settings.redis_url)
     try:
-        async with create_sessionmaker(engine)() as session:
+        async with create_sessionmaker(engine, every_merchant=True)() as session:
             async with session.begin():
                 epoch = await session.scalar(select(Sale.stock_epoch).where(Sale.id == sale_id))
             # What the sale says, not INVENTORY_STRATEGY, which this shell may not have.

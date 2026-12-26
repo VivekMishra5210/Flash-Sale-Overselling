@@ -122,7 +122,12 @@ async def test_sale_rules(client: AsyncClient, merchant: Merchant) -> None:
         (sale_body(product_id, starts_in_s=8), 422, "SALE_STARTS_TOO_SOON"),
         (sale_body(product_id, starts_in_s=-60), 422, "SALE_STARTS_TOO_SOON"),
         (sale_body(str(uuid.uuid4())), 404, "PRODUCT_NOT_FOUND"),
-        (ok | {"waiting_room_enabled": True}, 422, "WAITING_ROOM_UNAVAILABLE"),
+        (ok | {"waiting_room_enabled": True}, 422, "VALIDATION_ERROR"),  # how fast?
+        (
+            ok | {"waiting_room_enabled": True, "admit_rate_per_sec": 5},
+            422,
+            "WAITING_ROOM_UNAVAILABLE",  # this server has none
+        ),
         (ok | {"ends_at": ok["starts_at"]}, 422, "VALIDATION_ERROR"),
         (ok | {"total_units": 0}, 422, "VALIDATION_ERROR"),
         (ok | {"starts_at": "2030-01-01T00:00:00"}, 422, "VALIDATION_ERROR"),  # no time zone
