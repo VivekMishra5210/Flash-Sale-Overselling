@@ -43,7 +43,8 @@ SETTINGS = {
     "WAITING_ROOMS": "off",
     "MOCK_LATENCY_MS": "0",
 }
-USERS_TRIED = (25, 50, 100, 200, 400, 800)
+# They never pause, so few of them already keep one API process busy.
+USERS_TRIED = (5, 10, 15, 25, 50, 100, 200, 400, 800)
 USERS_TRIAL_S = 30.0
 MOST_P95_S = 1.0  # for a reserve in S2, with less than this share of errors
 MOST_ERRORS = 0.01

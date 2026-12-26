@@ -231,7 +231,7 @@ async def test_the_search_for_users_repeats_only_rejected_runs(tmp_path: Path) -
         return a_run(latency_ms={"p95": p95}, errors=0.0, users=0, **changes)
 
     asleep = {"evidence": replace(GOOD, pulse_gap_s=5.0)}
-    # atomic: 25 is fine, 50 is fine at the second attempt, 100 too slow. redis_lua: 50 too slow.
+    # atomic: 5 is fine, 10 is fine at the second attempt, 15 too slow. redis_lua: 10 too slow.
     bench = bench_with(
         tmp_path, tried(1), tried(5000, **asleep), tried(2), tried(1000), tried(1), tried(3000)
     )
@@ -241,8 +241,8 @@ async def test_the_search_for_users_repeats_only_rejected_runs(tmp_path: Path) -
     )
     await bench.find_users(("atomic", "redis_lua"))
     users = bench.record.content["users"]
-    assert users["most"] == {"atomic": 50, "redis_lua": 25}
-    assert users["chosen"] == 25
+    assert users["most"] == {"atomic": 10, "redis_lua": 5}
+    assert users["chosen"] == 5
     assert len(users["runs"]) == 6
 
 
