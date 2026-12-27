@@ -21,8 +21,7 @@ run behind one interface so the same load test compares them. The owner builds i
   Phase 6 (Redis + Lua strategy): merged into `main` (PR #7), CI green (confirmed 2026-12-25). Core tier complete.
   Phase 7 (Outbox relay, reconciliation, chaos): merged into `main` (PR #8), CI green (confirmed 2026-12-25).
   Phase 8 (Merchant separation, rate limits, waiting room, three containers): merged into `main` (PR #9), CI green (confirmed 2026-12-26).
-- **Next step:** step 96, the trial run, **only when the owner says so** (2026-12-27: not before about 1 AM). First stop a short run half-way against the real containers and
-  continue it with `--resume`, then the trial, D50 and the 35 s, ADR-0009, then steps 97 to 99. Rules version 2 is approved (94b). Windows still sleeps after 20 minutes on mains power: keep it awake.
+- **Next step:** step 97, the final measurement (54 runs, code frozen), then `docs/architecture.md`, then steps 98 and 99. The owner approved all of them (2026-12-28).
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -189,6 +188,7 @@ Written:
 - 0006: Finding and repairing drift, the epoch fence, asking the provider, the outbox (`0006-reconciliation-and-outbox.md`)
 - 0007: Waiting room: signed places, admission, the order of the checks (`0007-waiting-room.md`)
 - 0008: Merchants kept apart twice, rate limit, nginx and three containers (`0008-merchants-and-scaling.md`)
+- 0009: How we measure; the lease stays in Postgres and nginx waits 35 s, with numbers (`0009-measuring.md`)
 
 Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D1 Idempotency keys scoped by (tenant_id, customer_id, key).
@@ -252,8 +252,8 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D48 (2026-12-24, by Claude) A sale that is not open stores no idempotency key under `redis_lua`. → ADR-0003
 - D49 (2026-12-24, by Claude) Redis does not store the order id with a sold hold: a reservation has only one order, so "already sold" is enough. → ADR-0002
 
-- D50 (2026-12-25) The `redis_lua` idempotency lease stays in Postgres; to be revisited with the Phase 9 measurements. It also stays because
-  the rebuild of Redis depends on it: the stored `201` is the proof of a reservation that Redis and the stream may have lost. → ADR-0002
+- D50 (2026-12-25, closed 2026-12-28) The `redis_lua` idempotency lease stays in Postgres. Without it a burst on three containers is up to 1.59 times as fast (ADR-0009). It stays because
+  the rebuild of Redis depends on it: the stored `201` is the proof of a reservation that Redis and the stream may have lost. → ADR-0002, 0009
 - D51 (2026-12-26) Payments use a mock gateway; a real provider is out of scope.
 - D52 (2026-12-25) `appendfsync always` for good (closes D42); `everysec` stays available as a setting. → ADR-0002
 - D53 (2026-12-25) Only the reconciler may rebuild stock in Redis: paused sale, new epoch, every promise subtracted. It repairs by itself, but never
@@ -342,7 +342,7 @@ Phase 0 notes (small, reversible; no ADR):
 - Problem `type` = `urn:flashguard:problem:<CODE>`. Ruff excludes `*.md` (ruff 0.17 would reformat code blocks in docs).
 
 ## 12. Open questions
-- For Phase 9: does the `redis_lua` idempotency lease stay in Postgres (D50)? First numbers in `docs/phases/phase-6.md`.
+- None. A design in which `redis_lua` needs no Postgres transaction for refused buyers would be a new phase (ADR-0009).
 
 ## graphify
 

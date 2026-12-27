@@ -1,0 +1,382 @@
+{
+ "format": 1,
+ "commit": "3ed9b09f72410c8a7a29aa3aa1601153514b2c3a",
+ "changed_files": [],
+ "rules_version": 2,
+ "started": "2026-12-27T20:48:25+00:00",
+ "continued": [],
+ "finished": "2026-12-27T20:55:34+00:00",
+ "rounds": 1,
+ "only": [
+  "S2",
+  "S3"
+ ],
+ "strategies": [
+  "redis_lua"
+ ],
+ "settings": {
+  "ENVIRONMENT": "dev",
+  "DB_POOL_SIZE": "20",
+  "NAIVE_RACE_DELAY_MS": "0",
+  "REDIS_APPENDFSYNC": "always",
+  "WAITING_ROOMS": "off",
+  "MOCK_LATENCY_MS": "0"
+ },
+ "machine": {
+  "cpu": "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics",
+  "threads": 16,
+  "memory_mb": 7578,
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "wsl": true,
+  "docker": "28.4.0",
+  "python": "3.12.3"
+ },
+ "client_ceilings": {
+  "2000": [
+   51103.3,
+   49352.0,
+   50303.8
+  ],
+  "5000": [
+   49450.2,
+   49444.3,
+   56880.9
+  ],
+  "journeys": [
+   6528.8,
+   6620.1,
+   6664.4
+  ]
+ },
+ "users": {
+  "chosen": 10,
+  "most": {
+   "redis_lua": 10
+  },
+  "runs": [
+   {
+    "at": "2026-12-27T20:50:48+00:00",
+    "scenario": "S2",
+    "strategy": "redis_lua",
+    "users": 10,
+    "seconds": 30.0,
+    "per_second": 35.2,
+    "latency_ms": {
+     "p50": 99.9,
+     "p95": 124.8,
+     "p99": 150.8,
+     "max": 175.4
+    },
+    "journey_ms": {
+     "p50": 276.4,
+     "p95": 329.9,
+     "p99": 344.7,
+     "max": 375.7
+    },
+    "errors": 0.0,
+    "outcomes": {
+     "checkout ok": 1056,
+     "journey ok": 1056,
+     "pay ok": 1056,
+     "reserve ok": 1061
+    },
+    "given_away": 1525,
+    "promised": 1525,
+    "oversold": 0,
+    "violated": [],
+    "postgres_complete_after_s": 0.04,
+    "server": {
+     "http_request_seconds_count": 4584.0,
+     "http_request_seconds_sum": 594.3764,
+     "lock_wait_seconds_count": 0.0,
+     "lock_wait_seconds_sum": 0.0,
+     "version_conflicts_total": 0.0,
+     "retries_total": 0.0,
+     "acquire_lease_seconds_count": 1525.0,
+     "acquire_lease_seconds_sum": 23.8629,
+     "complete_lease_seconds_count": 1525.0,
+     "complete_lease_seconds_sum": 39.7195,
+     "db_pool_busy_seconds_total": 405.6059
+    },
+    "cores": {
+     "nginx": 0.0,
+     "sale_scheduler": 0.01,
+     "expiry_worker": 0.0,
+     "api": 0.98,
+     "outbox_relay": 0.01,
+     "admitter": 0.0,
+     "stream_persister": 0.07,
+     "reconciler": 0.01,
+     "postgres": 0.26,
+     "redis": 0.04,
+     "mock_payment": 0.14
+    },
+    "other_cores": {
+     "windows": 0.22,
+     "docker": 0.06,
+     "linux": 0.5
+    },
+    "memory_mb": {
+     "linux": {
+      "total": 7578,
+      "least_free": 5110
+     },
+     "windows": {
+      "total": 15654,
+      "least_free": 4038
+     }
+    },
+    "killed_containers": [],
+    "cpu_before": 0.02,
+    "evidence": {
+     "on_mains": true,
+     "pulse_gap_s": 0.101,
+     "others_cpu": 0.0449,
+     "on_wsl": true,
+     "clock_error": -0.0,
+     "client_cpu": 0.018,
+     "client_share": 0.005,
+     "expected_images": {
+      "admitter": "sha256:d60f244e83731d6ae8d5826dd528b418537a256328bd75a5ee96a71ccc4e9dce",
+      "api": "sha256:032c585cf24c71aa5124674ea7d56465fd404518880d1cce399b5f0b8bd7cbf8",
+      "expiry_worker": "sha256:1e28996983c00a199749e903f9ea2f33c37460002a64accf83ca65875e92e74c",
+      "mock_payment": "sha256:53bfb7cf976e6ac1717c4e995a79dd01f33695bab1654d37286206530916c9d1",
+      "outbox_relay": "sha256:6f156d678b6da15c66d8129357ea9a0e827c179506b2abab1f48e5721da71697",
+      "reconciler": "sha256:fd4cb94503d0cf379633c8c6bc403168f0492c699d2f1a7e7bd9b2d33f03b659",
+      "sale_scheduler": "sha256:891adfe0d100049b8b6d0a63191b3bee9a9baeaeaf9e38cd97bcef9ddcec58aa",
+      "stream_persister": "sha256:60ae888cb4fe919928637aa4399ae32b2e6f8095edf1cabdee8e9c87b56417c8"
+     },
+     "running_images": {
+      "admitter": "sha256:d60f244e83731d6ae8d5826dd528b418537a256328bd75a5ee96a71ccc4e9dce",
+      "api": "sha256:032c585cf24c71aa5124674ea7d56465fd404518880d1cce399b5f0b8bd7cbf8",
+      "expiry_worker": "sha256:1e28996983c00a199749e903f9ea2f33c37460002a64accf83ca65875e92e74c",
+      "mock_payment": "sha256:53bfb7cf976e6ac1717c4e995a79dd01f33695bab1654d37286206530916c9d1",
+      "outbox_relay": "sha256:6f156d678b6da15c66d8129357ea9a0e827c179506b2abab1f48e5721da71697",
+      "reconciler": "sha256:fd4cb94503d0cf379633c8c6bc403168f0492c699d2f1a7e7bd9b2d33f03b659",
+      "sale_scheduler": "sha256:891adfe0d100049b8b6d0a63191b3bee9a9baeaeaf9e38cd97bcef9ddcec58aa",
+      "stream_persister": "sha256:60ae888cb4fe919928637aa4399ae32b2e6f8095edf1cabdee8e9c87b56417c8"
+     }
+    },
+    "rejected": []
+   }
+  ]
+ },
+ "runs": [
+  {
+   "at": "2026-12-27T20:51:58+00:00",
+   "scenario": "S2",
+   "strategy": "redis_lua",
+   "users": 10,
+   "seconds": 120,
+   "per_second": 34.7,
+   "latency_ms": {
+    "p50": 101.0,
+    "p95": 129.7,
+    "p99": 170.0,
+    "max": 194.3
+   },
+   "journey_ms": {
+    "p50": 280.5,
+    "p95": 340.9,
+    "p99": 370.8,
+    "max": 396.2
+   },
+   "errors": 0.0,
+   "outcomes": {
+    "checkout ok": 4163,
+    "journey ok": 4163,
+    "pay ok": 4163,
+    "reserve ok": 4166
+   },
+   "given_away": 6280,
+   "promised": 6280,
+   "oversold": 0,
+   "violated": [],
+   "postgres_complete_after_s": 0.06,
+   "server": {
+    "http_request_seconds_count": 18868.0,
+    "http_request_seconds_sum": 2586.9668,
+    "lock_wait_seconds_count": 0.0,
+    "lock_wait_seconds_sum": 0.0,
+    "version_conflicts_total": 0.0,
+    "retries_total": 0.0,
+    "acquire_lease_seconds_count": 6280.0,
+    "acquire_lease_seconds_sum": 103.0613,
+    "complete_lease_seconds_count": 6280.0,
+    "complete_lease_seconds_sum": 176.4038,
+    "db_pool_busy_seconds_total": 1769.6118
+   },
+   "cores": {
+    "nginx": 0.0,
+    "sale_scheduler": 0.0,
+    "expiry_worker": 0.0,
+    "api": 1.03,
+    "outbox_relay": 0.01,
+    "admitter": 0.0,
+    "stream_persister": 0.08,
+    "reconciler": 0.01,
+    "postgres": 0.27,
+    "redis": 0.04,
+    "mock_payment": 0.15
+   },
+   "other_cores": {
+    "windows": 0.23,
+    "docker": 0.05,
+    "linux": 0.55
+   },
+   "memory_mb": {
+    "linux": {
+     "total": 7578,
+     "least_free": 4700
+    },
+    "windows": {
+     "total": 15654,
+     "least_free": 3609
+    }
+   },
+   "killed_containers": [],
+   "cpu_before": 0.019,
+   "evidence": {
+    "on_mains": true,
+    "pulse_gap_s": 0.103,
+    "others_cpu": 0.0483,
+    "on_wsl": true,
+    "clock_error": 1e-06,
+    "client_cpu": 0.018,
+    "client_share": 0.005,
+    "expected_images": {
+     "admitter": "sha256:d60f244e83731d6ae8d5826dd528b418537a256328bd75a5ee96a71ccc4e9dce",
+     "api": "sha256:032c585cf24c71aa5124674ea7d56465fd404518880d1cce399b5f0b8bd7cbf8",
+     "expiry_worker": "sha256:1e28996983c00a199749e903f9ea2f33c37460002a64accf83ca65875e92e74c",
+     "mock_payment": "sha256:53bfb7cf976e6ac1717c4e995a79dd01f33695bab1654d37286206530916c9d1",
+     "outbox_relay": "sha256:6f156d678b6da15c66d8129357ea9a0e827c179506b2abab1f48e5721da71697",
+     "reconciler": "sha256:fd4cb94503d0cf379633c8c6bc403168f0492c699d2f1a7e7bd9b2d33f03b659",
+     "sale_scheduler": "sha256:891adfe0d100049b8b6d0a63191b3bee9a9baeaeaf9e38cd97bcef9ddcec58aa",
+     "stream_persister": "sha256:60ae888cb4fe919928637aa4399ae32b2e6f8095edf1cabdee8e9c87b56417c8"
+    },
+    "running_images": {
+     "admitter": "sha256:d60f244e83731d6ae8d5826dd528b418537a256328bd75a5ee96a71ccc4e9dce",
+     "api": "sha256:032c585cf24c71aa5124674ea7d56465fd404518880d1cce399b5f0b8bd7cbf8",
+     "expiry_worker": "sha256:1e28996983c00a199749e903f9ea2f33c37460002a64accf83ca65875e92e74c",
+     "mock_payment": "sha256:53bfb7cf976e6ac1717c4e995a79dd01f33695bab1654d37286206530916c9d1",
+     "outbox_relay": "sha256:6f156d678b6da15c66d8129357ea9a0e827c179506b2abab1f48e5721da71697",
+     "reconciler": "sha256:fd4cb94503d0cf379633c8c6bc403168f0492c699d2f1a7e7bd9b2d33f03b659",
+     "sale_scheduler": "sha256:891adfe0d100049b8b6d0a63191b3bee9a9baeaeaf9e38cd97bcef9ddcec58aa",
+     "stream_persister": "sha256:60ae888cb4fe919928637aa4399ae32b2e6f8095edf1cabdee8e9c87b56417c8"
+    }
+   },
+   "rejected": [],
+   "round": 0
+  },
+  {
+   "at": "2026-12-27T20:55:25+00:00",
+   "scenario": "S3",
+   "strategy": "redis_lua",
+   "seconds": 3.229,
+   "per_second": 619.3,
+   "latency_ms": {
+    "p50": 2521.4,
+    "p95": 3164.5,
+    "p99": 3205.1,
+    "max": 3225.9
+   },
+   "outcomes": {
+    "201": 100,
+    "409 SOLD_OUT": 1900
+   },
+   "given_away": 100,
+   "promised": 100,
+   "oversold": 0,
+   "violated": [],
+   "postgres_complete_after_s": 0.02,
+   "server": {
+    "http_request_seconds_count": 4005.0,
+    "http_request_seconds_sum": 4382.2678,
+    "lock_wait_seconds_count": 0.0,
+    "lock_wait_seconds_sum": 0.0,
+    "version_conflicts_total": 0.0,
+    "retries_total": 0.0,
+    "acquire_lease_seconds_count": 2000.0,
+    "acquire_lease_seconds_sum": 846.6657,
+    "complete_lease_seconds_count": 121.0,
+    "complete_lease_seconds_sum": 62.9729,
+    "db_pool_busy_seconds_total": 154.9864
+   },
+   "cores": {
+    "nginx": 0.19,
+    "api_c": 0.86,
+    "sale_scheduler": 0.01,
+    "expiry_worker": 0.01,
+    "api": 0.85,
+    "outbox_relay": 0.01,
+    "admitter": 0.01,
+    "stream_persister": 0.04,
+    "reconciler": 0.02,
+    "api_b": 0.87,
+    "postgres": 0.4,
+    "redis": 0.05,
+    "mock_payment": 0.06
+   },
+   "other_cores": {
+    "windows": 0.41,
+    "docker": 0.06,
+    "linux": 1.31
+   },
+   "memory_mb": {
+    "linux": {
+     "total": 7578,
+     "least_free": 4400
+    },
+    "windows": {
+     "total": 15654,
+     "least_free": 3099
+    }
+   },
+   "killed_containers": [],
+   "cpu_before": 0.026,
+   "evidence": {
+    "on_mains": true,
+    "pulse_gap_s": 0.101,
+    "others_cpu": 0.1079,
+    "on_wsl": true,
+    "clock_error": -2.9e-05,
+    "client_cpu": 0.039,
+    "client_share": 0.012,
+    "expected_images": {
+     "admitter": "sha256:d60f244e83731d6ae8d5826dd528b418537a256328bd75a5ee96a71ccc4e9dce",
+     "api": "sha256:032c585cf24c71aa5124674ea7d56465fd404518880d1cce399b5f0b8bd7cbf8",
+     "expiry_worker": "sha256:1e28996983c00a199749e903f9ea2f33c37460002a64accf83ca65875e92e74c",
+     "mock_payment": "sha256:53bfb7cf976e6ac1717c4e995a79dd01f33695bab1654d37286206530916c9d1",
+     "outbox_relay": "sha256:6f156d678b6da15c66d8129357ea9a0e827c179506b2abab1f48e5721da71697",
+     "reconciler": "sha256:fd4cb94503d0cf379633c8c6bc403168f0492c699d2f1a7e7bd9b2d33f03b659",
+     "sale_scheduler": "sha256:891adfe0d100049b8b6d0a63191b3bee9a9baeaeaf9e38cd97bcef9ddcec58aa",
+     "stream_persister": "sha256:60ae888cb4fe919928637aa4399ae32b2e6f8095edf1cabdee8e9c87b56417c8"
+    },
+    "running_images": {
+     "admitter": "sha256:d60f244e83731d6ae8d5826dd528b418537a256328bd75a5ee96a71ccc4e9dce",
+     "api": "sha256:032c585cf24c71aa5124674ea7d56465fd404518880d1cce399b5f0b8bd7cbf8",
+     "expiry_worker": "sha256:1e28996983c00a199749e903f9ea2f33c37460002a64accf83ca65875e92e74c",
+     "mock_payment": "sha256:53bfb7cf976e6ac1717c4e995a79dd01f33695bab1654d37286206530916c9d1",
+     "outbox_relay": "sha256:6f156d678b6da15c66d8129357ea9a0e827c179506b2abab1f48e5721da71697",
+     "reconciler": "sha256:fd4cb94503d0cf379633c8c6bc403168f0492c699d2f1a7e7bd9b2d33f03b659",
+     "sale_scheduler": "sha256:891adfe0d100049b8b6d0a63191b3bee9a9baeaeaf9e38cd97bcef9ddcec58aa",
+     "stream_persister": "sha256:60ae888cb4fe919928637aa4399ae32b2e6f8095edf1cabdee8e9c87b56417c8"
+    }
+   },
+   "rejected": [],
+   "round": 0
+  }
+ ],
+ "images": [
+  {
+   "admitter": "sha256:d60f244e83731d6ae8d5826dd528b418537a256328bd75a5ee96a71ccc4e9dce",
+   "api": "sha256:032c585cf24c71aa5124674ea7d56465fd404518880d1cce399b5f0b8bd7cbf8",
+   "expiry_worker": "sha256:1e28996983c00a199749e903f9ea2f33c37460002a64accf83ca65875e92e74c",
+   "mock_payment": "sha256:53bfb7cf976e6ac1717c4e995a79dd01f33695bab1654d37286206530916c9d1",
+   "outbox_relay": "sha256:6f156d678b6da15c66d8129357ea9a0e827c179506b2abab1f48e5721da71697",
+   "reconciler": "sha256:fd4cb94503d0cf379633c8c6bc403168f0492c699d2f1a7e7bd9b2d33f03b659",
+   "sale_scheduler": "sha256:891adfe0d100049b8b6d0a63191b3bee9a9baeaeaf9e38cd97bcef9ddcec58aa",
+   "stream_persister": "sha256:60ae888cb4fe919928637aa4399ae32b2e6f8095edf1cabdee8e9c87b56417c8"
+  }
+ ]
+}

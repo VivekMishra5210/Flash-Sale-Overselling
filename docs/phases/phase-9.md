@@ -128,7 +128,7 @@ Alerts are only shown. Nothing sends e-mail; that would need Alertmanager, a fur
 2 with repeated runs**. The trial run in step 96 (one round) takes about 45 min and gives the real figure. You need to leave the laptop alone for about 3 hours in total, in two parts.
 
 **Order:** three rounds, each with all strategies in a different order, so that heat or a slow hour does not hit one strategy. One warm-up per start is not counted.
-**S2:** Locust, each user reserves, checks out and pays without pausing, with the mock gateway answering at once. A real gateway would add its own time; the results say so; 60 s to arrive, then 120 s measured. Number of users: 25, 50, 100, 200, 400, 800 are tried for 30 s each. The highest at which all three strategies
+**S2:** Locust, each user reserves, checks out and pays without pausing, with the mock gateway answering at once. A real gateway would add its own time; the results say so; 60 s to arrive, then 120 s measured. Number of users: 5, 10, 15, 25, 50, 100, 200, 400, 800 are tried for 30 s each. The highest at which all three strategies
 have a p95 below 1 s for a reserve and fewer than 1% errors is used for all three.
 
 **Busy or sleeping laptop:**
@@ -160,7 +160,8 @@ A rejected run is repeated, at most twice per cell; then the cell says "not meas
 
 **An interrupted measurement continues (step 94c).** Every run is on the disk as soon as it is over, also in the search for the number of users and in the check of the client. `--resume FILE` makes again only the
 run that was cut off, of which nothing was written. A finished valid run is never repeated, so nobody can pick the better one of two. Rejected runs still count towards the limit of repeats. It refuses a file of another commit, other rules
-or other changed files. `docs/benchmarks.md` says when a measurement was interrupted. Tested with a real `SIGKILL` of the runner against a stand-in for the containers; stopping it half-way with the real containers comes right before the trial.
+or other changed files. `docs/benchmarks.md` says when a measurement was interrupted. Tested with a real `SIGKILL` of the runner against a stand-in for the containers; and on 2026-12-27 with the real containers: killed twice, once in the search and once
+between two runs. Both times everything finished before was unchanged, no client was left running, and the measurement went on to its end.
 
 ### 5. The clock
 **Neither correct nor only state: measure with a clock that is right.** All durations of Phase 9 use `CLOCK_MONOTONIC_RAW`, which [is not subject to these adjustments](https://man7.org/linux/man-pages/man2/clock_gettime.2.html).
@@ -200,6 +201,13 @@ The rules are fixed now. Both are decided on the trial run (step 96), **before**
 - New limit = twice that, at least 10 s. **If it comes to 25 s or more, 35 s stays.**
 - If lower: the wait for a Postgres connection (30 s today) must go below it too. Then S3, S4 and C3f run again, three times each, with no `502`/`504` without a fault and all invariants kept.
 - My expectation: it stays. In Phase 8, 2,000 successful buyers with `atomic` needed about 16 s; twice that is 32 s.
+
+**Result of step 96 (2026-12-27, one round, no run rejected, details in ADR-0009):**
+- **D50:** without the lease, `redis_lua` is 1.59 times as fast in S3 and 1.12 times in S2 (10 users). S3 is above the limit, so the lease stays in this phase and the gain is written down as a reason for a new design. Closed.
+- **35 s stays.** The slowest healthy answer was 22.5 s (`optimistic`, 2,000 buyers for 2,000 units, three containers). Twice that is 45 s. Nothing in the code changed, so chaos need not run again.
+- All four correct strategies kept every invariant. `naive` oversold 1,614 units in S1, `local_lock` 169 on three containers. S2 runs with 25 users in the trial; the final measurement looks for its number again.
+- Memory: at least 3,940 MB of Linux and 2,563 MB of Windows stayed free in the trial's 18 runs.
+- The first try of the full-sale run crashed because of a mistake in my throwaway script, before any result. It was corrected and run once.
 
 ### 9. Fresh clone
 **A new machine runs the README's own commands.** A GitHub workflow, started by hand and on changes to the README, takes a clean virtual machine, reads the quick start *out of the README*, and runs it line by line. If I forget a step
