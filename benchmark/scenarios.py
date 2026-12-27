@@ -197,8 +197,9 @@ class Stand:
             if item["State"]["OOMKilled"] or item["RestartCount"]
         ]  # fmt: skip
         snapshot = report.snapshot
+        ours = sum(used.values()) + client + watch.usage.docker_busy_s
         evidence = make_evidence(
-            watch.usage, sum(used.values()) + client, found.pop("client_cpu"),
+            watch.usage, ours, found.pop("client_cpu"),
             found.pop("client_share"), self.expected_images, await asyncio.to_thread(self.images),
         )  # fmt: skip
         return {
@@ -216,14 +217,13 @@ class Stand:
                 key: round(value - sums_before.get(key, 0), 4) for key, value in sums_after.items()
             },
             "cores": {name: round(s / watch.usage.seconds, 2) for name, s in used.items()},
-            # Who else was busy, in cores. Linux: mostly Docker itself and other, idle containers.
+            # Who else was busy, in cores. Docker: the engine itself, which passes on the requests.
             "other_cores": {
                 "windows": None
                 if watch.usage.windows_busy_s is None
                 else round(watch.usage.windows_busy_s / watch.usage.seconds, 2),
-                "linux": round(
-                    (watch.usage.vm_busy_s - sum(used.values()) - client) / watch.usage.seconds, 2
-                ),
+                "docker": round(watch.usage.docker_busy_s / watch.usage.seconds, 2),
+                "linux": round((watch.usage.vm_busy_s - ours) / watch.usage.seconds, 2),
             },
             "least_free_memory_mb": watch.usage.least_free_memory_mb,
             "killed_containers": killed,

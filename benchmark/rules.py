@@ -10,7 +10,11 @@ Changing a rule makes older results incomparable: raise VERSION, and measure eve
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-VERSION = 1
+# 2 (approved by the owner on 2026-12-27, before the final measurement): the Docker engine no longer
+# counts as "other programs". It passes on every request, so its work belongs to the run, and
+# version 1 would have rejected a strategy for being fast. It is recorded separately in every run
+# (`other_cores.docker`). The limit itself is unchanged. See docs/phases/phase-9.md, question 4.
+VERSION = 2
 
 LONGEST_PULSE_GAP_S = 1.0
 MOST_CPU_FOR_OTHERS = 0.15  # of the whole computer, on average during the run
@@ -26,7 +30,7 @@ class Evidence:
 
     on_mains: bool | None
     pulse_gap_s: float  # the longest pause of a loop that wakes up every 100 ms
-    others_cpu: float | None  # used by anything but the containers and the client; 1.0 = all cores
+    others_cpu: float | None  # used by anything but the containers, Docker, the client; 1.0 = all
     on_wsl: bool  # then there is a second clock to compare with, and it must be compared
     clock_error: float | None  # against the clock of Windows
     client_cpu: float  # the busiest client process, share of one core

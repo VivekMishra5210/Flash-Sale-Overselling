@@ -147,6 +147,10 @@ A run is rejected only for what happened to the *machine or the client*:
 - the client was the limit: one of its processes over 70% of a core, or the rate over 50% of what the client reaches alone
 - the containers do not run the image of the recorded commit
 
+**Version 2 of the rules (approved by the owner, 2026-12-27, before the final measurement):** the Docker engine no longer counts as "something else". It passes on every request between the client and the containers, so it works
+more the faster a strategy is; version 1 would have rejected a run *because* it was fast. Its CPU use is measured by itself and stored with every run (`other_cores.docker`). The limit of 15% is unchanged and still covers everything
+else on Linux and Windows. If the engine's use cannot be read, it counts as another program, the strict side. The first trial, in which this was noticed, was interrupted and its result is lost; nothing measured under version 1 is used.
+
 **Never a reason:** slow, an outlier, errors, `502`, a crashed container, or a violated invariant. These are results.
 
 A rejected run is repeated, at most twice per cell; then the cell says "not measured". Rejected runs stay in the file with the reason, and `docs/benchmarks.md` lists them.

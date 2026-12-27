@@ -20,6 +20,9 @@ from app.observability.metrics import clock
 
 POWERSHELL = Path("/mnt/c/windows/System32/WindowsPowerShell/v1.0/powershell.exe")
 PULSE_S = 0.1
+# The control group of the Docker engine: Docker Desktop on WSL, and Docker on a normal Linux.
+_CGROUPS = Path("/sys/fs/cgroup")
+_DOCKER = (_CGROUPS / "restricted" / "cpu.stat", _CGROUPS / "system.slice/docker.service/cpu.stat")
 # Answers every line it gets. The hypervisor's counters tell the virtual machine, which is WSL and
 # so also Docker, apart from everything else on Windows. They are in 100 ns, for all cores together.
 _WINDOWS = """
@@ -43,6 +46,7 @@ while ([Console]::In.ReadLine()) {
 class Sample:
     at: float
     vm_busy_s: float  # CPU seconds used so far by everything in this Linux
+    docker_busy_s: float  # by the Docker engine itself, which passes on every request; in vm_busy_s
     windows_at: float | None = None
     windows_busy_s: float | None = None  # by everything outside the virtual machine
     on_mains: bool | None = None
@@ -52,6 +56,7 @@ class Sample:
 class Usage:
     seconds: float
     vm_busy_s: float
+    docker_busy_s: float
     windows_busy_s: float | None
     clock_error: float | None
     on_mains: bool | None
@@ -68,6 +73,15 @@ def _busy_seconds() -> float:
         int(ticks) for ticks in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]
     )
     return (user + nice + system + irq + softirq + steal) / os.sysconf("SC_CLK_TCK")
+
+
+def _docker_seconds() -> float:
+    """0 if it cannot be read: then the engine counts as another program, the strict side."""
+    for path in _DOCKER:
+        if path.exists():
+            values = dict(line.split() for line in path.read_text().splitlines())
+            return int(values["usage_usec"]) / 1e6
+    return 0.0
 
 
 def _memory_mb(name: str) -> int:
@@ -117,8 +131,9 @@ class Machine:
     def sample(self) -> Sample:
         if self._windows is None:
             return Sample(
-                clock(), _busy_seconds(), on_mains=None if on_wsl() else _linux_on_mains()
-            )
+                clock(), _busy_seconds(), _docker_seconds(),
+                on_mains=None if on_wsl() else _linux_on_mains(),
+            )  # fmt: skip
         at, said = self._ask_windows()
         outside = None
         if said["all"] is not None:
@@ -126,6 +141,7 @@ class Machine:
         return Sample(
             at,
             _busy_seconds(),
+            _docker_seconds(),
             int(said["now"]) / int(said["frequency"]),
             outside,
             {"Online": True, "Offline": False}.get(said["power"]),
@@ -142,6 +158,7 @@ class Machine:
         return Usage(
             seconds=seconds,
             vm_busy_s=after.vm_busy_s - before.vm_busy_s,
+            docker_busy_s=after.docker_busy_s - before.docker_busy_s,
             windows_busy_s=outside,
             clock_error=error,
             on_mains=None if None in mains else mains == {True},

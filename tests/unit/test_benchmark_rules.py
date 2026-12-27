@@ -91,7 +91,7 @@ def test_the_rules_are_the_approved_ones() -> None:
     assert (
         rules.VERSION, rules.LONGEST_PULSE_GAP_S, rules.MOST_CPU_FOR_OTHERS, rules.MOST_CLOCK_ERROR,
         rules.MOST_CLIENT_CPU, rules.MOST_OF_CLIENT_CEILING, rules.REPEATS_PER_CELL,
-    ) == (1, 1.0, 0.15, 0.005, 0.70, 0.50, 2)  # fmt: skip
+    ) == (2, 1.0, 0.15, 0.005, 0.70, 0.50, 2)  # fmt: skip
 
 
 # --- the evidence is real ---
@@ -143,9 +143,27 @@ def test_other_programs_are_noticed(machine: Machine) -> None:
     assert theirs.others_cpu > ours.others_cpu
 
 
+def test_the_docker_engine_is_not_another_program(tmp_path: Path, monkeypatch: Any) -> None:
+    stat = tmp_path / "cpu.stat"
+    monkeypatch.setattr("benchmark.machine._DOCKER", (tmp_path / "missing", stat))
+    machine = Machine()
+    try:
+        assert machine.sample().docker_busy_s == 0  # not readable: it counts as another program
+        stat.write_text("usage_usec 1500000\nuser_usec 1\n")
+        before = machine.sample()
+        stat.write_text("usage_usec 4000000\nuser_usec 1\n")
+        assert machine.usage(before, machine.sample()).docker_busy_s == 2.5
+    finally:
+        machine.close()
+
+
 def test_a_wrong_clock_and_a_pulled_plug_are_noticed(machine: Machine) -> None:
-    before = Sample(at=100, vm_busy_s=0, windows_at=500, windows_busy_s=0, on_mains=True)
-    after = Sample(at=109.1, vm_busy_s=0, windows_at=510, windows_busy_s=0, on_mains=False)
+    before = Sample(
+        at=100, vm_busy_s=0, docker_busy_s=0, windows_at=500, windows_busy_s=0, on_mains=True
+    )
+    after = Sample(
+        at=109.1, vm_busy_s=0, docker_busy_s=0, windows_at=510, windows_busy_s=0, on_mains=False
+    )
     usage = machine.usage(before, after)
     assert usage.clock_error == pytest.approx(-0.09)
     assert usage.on_mains is False
