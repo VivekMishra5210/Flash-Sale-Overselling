@@ -212,6 +212,11 @@ The rules are fixed now. Both are decided on the trial run (step 96), **before**
 **Result of step 97 (2026-12-27):** 54 of 54 runs valid, none rejected, not interrupted, in 74 minutes instead of the expected two hours. All numbers are in `docs/benchmarks.md`. Memory was lowest on Windows, at 1,388 MB free.
 The concurrency suite passed 20 of 20 before it, on the same commit, in four lanes with databases of their own.
 
+**A bug found after it (97a):** nginx wrote the tickets of buyers into its log when it refused a poll (`429`) or got no answer from the API (`502`, `504`). A ticket is the proof of a place in the queue. Phase 8 had switched logging off only
+in the poll's own location, but nginx gives these answers from another one. Its test looked before nginx had written the line, so it passed almost always; it failed once here by luck. The new test waits, and fails with the old configuration
+for `429` and `502`.
+`infra/` is part of what was measured, so **everything is measured again**, although the fix only concerns the log. This was decided before the second result existed. The first file stays in the repo.
+
 ### 9. Fresh clone
 **A new machine runs the README's own commands.** A GitHub workflow, started by hand and on changes to the README, takes a clean virtual machine, reads the quick start *out of the README*, and runs it line by line. If I forget a step
 that only works on your laptop, it fails. At the end the burst must be correct.

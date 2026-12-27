@@ -25,6 +25,7 @@ http {
     listen 8000;
     location / { return 200 "$http_x_forwarded_for"; }
     location /dies { return 444; }
+    location ~ /queue/dies { return 444; }
     location /busy { return 503 "busy"; }
   }
 }
@@ -112,7 +113,22 @@ def test_polls_are_limited_per_ticket_and_not_per_buyer_address(proxy: Proxy) ->
     # Other tickets, joining, and everything else: not limited.
     assert {proxy.http.get(f"{sale}/e.{i}").status_code for i in range(20)} == {200}
     assert {proxy.http.post(sale).status_code for _ in range(20)} == {200}
-    assert "e.0123" not in docker("logs", proxy.name)
+
+
+@pytest.mark.parametrize(("ticket", "polls", "last"), [("e.0123", 8, 429), ("dies.0123", 1, 502)])
+def test_a_ticket_is_never_logged_not_even_when_the_poll_fails(
+    proxy: Proxy, ticket: str, polls: int, last: int
+) -> None:
+    """A ticket is the proof of a place. nginx answers a failed poll from another location, and
+    writes its log up to a second late: a check without the pause proves nothing."""
+    ticket = f"{ticket}{uuid.uuid4().hex}"
+    path = f"/v1/sales/{uuid.uuid4()}/queue/{ticket}"
+    assert [proxy.http.get(path).status_code for _ in range(polls)][-1] == last
+    proxy.http.get(f"/after-{ticket[:4]}")
+    time.sleep(1.5)
+    log = docker("logs", proxy.name)
+    assert f'"/after-{ticket[:4]}"' in log
+    assert ticket not in log
 
 
 def test_the_log_names_the_container(proxy: Proxy) -> None:

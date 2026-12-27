@@ -36,6 +36,9 @@ This is nginx's default. `non_idempotent` must never be added: reserve and check
   timeout of 0.3 s keeps that window small.
 - **Shutdown:** uvicorn goes on answering for 3 s while closing each connection, then finishes within 5 s, inside Docker's 10 s. Idle connections stay open 75 s, longer than nginx's 60 s.
 
+- **Polls are never logged**, because their path contains the ticket. Decided by the path for the whole server (since Phase 9): refused and failed polls are answered from another location, where a setting of the poll's
+  location does not count.
+
 ### 4. A frozen process loses its locks
 If a container freezes inside a transaction, its row locks stay, and **every other container waits** for the stock of that sale. The API's connections therefore set
 `idle_in_transaction_session_timeout` to 5 s. Nothing of ours pauses that long inside a transaction: the provider is never called there, and Redis gets 2 s.
