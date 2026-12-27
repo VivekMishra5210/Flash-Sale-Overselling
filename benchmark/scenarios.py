@@ -23,7 +23,7 @@ from app.schemas.admin import InvariantsResponse
 from benchmark.burst import COMPOSE_ADMIN_TOKEN, read_invariants, wait_until_drained
 from benchmark.chaos_stack import PORTS, REPOSITORY, ChaosStack
 from benchmark.load import stampede
-from benchmark.machine import Machine, Usage, Watch, cores, on_wsl
+from benchmark.machine import Machine, Usage, Watch, cores, memory, on_wsl
 from benchmark.rules import Evidence
 from benchmark.sales import insert_sale
 from benchmark.scale import until_ready
@@ -225,7 +225,7 @@ class Stand:
                 "docker": round(watch.usage.docker_busy_s / watch.usage.seconds, 2),
                 "linux": round((watch.usage.vm_busy_s - ours) / watch.usage.seconds, 2),
             },
-            "least_free_memory_mb": watch.usage.least_free_memory_mb,
+            "memory_mb": memory(watch.usage),
             "killed_containers": killed,
             "evidence": evidence,
         }

@@ -149,14 +149,16 @@ A run is rejected only for what happened to the *machine or the client*:
 
 **Version 2 of the rules (approved by the owner, 2026-12-27, before the final measurement):** the Docker engine no longer counts as "something else". It passes on every request between the client and the containers, so it works
 more the faster a strategy is; version 1 would have rejected a run *because* it was fast. Its CPU use is measured by itself and stored with every run (`other_cores.docker`). The limit of 15% is unchanged and still covers everything
-else on Linux and Windows. If the engine's use cannot be read, it counts as another program, the strict side. The first trial, in which this was noticed, was interrupted and its result is lost; nothing measured under version 1 is used.
+else on Linux and Windows. If the engine's use cannot be read, it counts as another program, the strict side. It was noticed in the first trial
+(2026-12-26), so *after* seeing results: no run was rejected there, but the fastest one on three containers came to 14.1%. That trial finished; I deleted its result file too early, so it is repeated in full, and nothing measured
+under version 1 is used. **Memory** of Linux and Windows is recorded with every run too (owner, 2026-12-28). It is no reason to reject a run.
 
 **Never a reason:** slow, an outlier, errors, `502`, a crashed container, or a violated invariant. These are results.
 
 A rejected run is repeated, at most twice per cell; then the cell says "not measured". Rejected runs stay in the file with the reason, and `docs/benchmarks.md` lists them.
 **The median is only for speed. For correctness the worst run counts:** one violation in three runs means "violated". All three values are shown; if the fastest is more than 1.5 times the slowest, the cell is marked as unstable.
 
-**An interrupted measurement continues (step 94c, after the first trial was lost).** Every run is on the disk as soon as it is over, also in the search for the number of users and in the check of the client. `--resume FILE` makes again only the
+**An interrupted measurement continues (step 94c).** Every run is on the disk as soon as it is over, also in the search for the number of users and in the check of the client. `--resume FILE` makes again only the
 run that was cut off, of which nothing was written. A finished valid run is never repeated, so nobody can pick the better one of two. Rejected runs still count towards the limit of repeats. It refuses a file of another commit, other rules
 or other changed files. `docs/benchmarks.md` says when a measurement was interrupted. Tested with a real `SIGKILL` of the runner against a stand-in for the containers; stopping it half-way with the real containers comes right before the trial.
 

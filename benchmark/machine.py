@@ -31,12 +31,14 @@ $class = 'Win32_PerfRawData_HvStats_HyperVHypervisorLogicalProcessor'
 while ([Console]::In.ReadLine()) {
   $before = [Diagnostics.Stopwatch]::GetTimestamp()
   $cpu = Get-CimInstance $class -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+  $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
   $power = [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus
   $all = $null; $guest = $null
   if ($cpu) { $all = [string]$cpu.PercentTotalRunTime; $guest = [string]$cpu.PercentGuestRunTime }
   $now = [Diagnostics.Stopwatch]::GetTimestamp()
   [Console]::Out.WriteLine((ConvertTo-Json -Compress @{ now = [string]$now;
     frequency = [string][Diagnostics.Stopwatch]::Frequency; all = $all; guest = $guest;
+    memory_kb = [string]$os.TotalVisibleMemorySize; free_kb = [string]$os.FreePhysicalMemory;
     power = [string]$power; cores = [Environment]::ProcessorCount }))
 }
 """
@@ -50,6 +52,7 @@ class Sample:
     windows_at: float | None = None
     windows_busy_s: float | None = None  # by everything outside the virtual machine
     on_mains: bool | None = None
+    windows_memory_mb: tuple[int, int] | None = None  # total, free; WSL is one of its programs
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +65,7 @@ class Usage:
     on_mains: bool | None
     pulse_gap_s: float
     least_free_memory_mb: int
+    windows_memory_mb: tuple[int, int] | None  # total, and the least that was free
 
 
 def on_wsl() -> bool:
@@ -145,6 +149,9 @@ class Machine:
             int(said["now"]) / int(said["frequency"]),
             outside,
             {"Online": True, "Offline": False}.get(said["power"]),
+            (int(said["memory_kb"]) // 1024, int(said["free_kb"]) // 1024)
+            if said["memory_kb"] and said["free_kb"]
+            else None,
         )
 
     def usage(self, before: Sample, after: Sample, gap_s: float = 0, memory_mb: int = 0) -> Usage:
@@ -164,6 +171,9 @@ class Machine:
             on_mains=None if None in mains else mains == {True},
             pulse_gap_s=gap_s,
             least_free_memory_mb=memory_mb,
+            windows_memory_mb=min(before.windows_memory_mb, after.windows_memory_mb)
+            if before.windows_memory_mb and after.windows_memory_mb
+            else None,
         )
 
     def wait_until_quiet(self, most: float, seconds: float, patience_s: float) -> float:
@@ -185,6 +195,16 @@ class Machine:
                     "--resume."
                 )
             before = after
+
+
+def memory(usage: Usage) -> dict[str, dict[str, int] | None]:
+    """For the result file; no rule looks at it. Linux is asked every 100 ms, Windows before and
+    after the run. "Free" includes what the file cache would give back."""
+    windows = usage.windows_memory_mb
+    return {
+        "linux": {"total": _memory_mb("MemTotal"), "least_free": usage.least_free_memory_mb},
+        "windows": None if windows is None else {"total": windows[0], "least_free": windows[1]},
+    }
 
 
 def cores() -> int:

@@ -29,6 +29,7 @@ def a_run(scenario: str, strategy: str, round_: int, **changes: Any) -> dict[str
                    "acquire_lease_seconds_sum": 1.0, "acquire_lease_seconds_count": 1000,
                    "version_conflicts_total": 1500.0},
         "evidence": {"clock_error": 0.00001, "others_cpu": 0.06},
+        "memory_mb": {"linux": {"total": 7578, "least_free": 3000 + round_}, "windows": None},
         **changes,
     }  # fmt: skip
 
@@ -64,6 +65,13 @@ def change(result: dict[str, Any], scenario: str, strategy: str, round_: int, **
 def row(table: str, strategy: str) -> list[str]:
     [line] = [line for line in table.splitlines() if line.startswith(f"| `{strategy}`")]
     return [value.strip() for value in line.strip("|").split("|")]
+
+
+def test_the_least_free_memory_is_stated(result: dict[str, Any]) -> None:
+    assert "least free memory during these runs: Linux 3,000 MB." in document(result)
+    windows = {"linux": None, "windows": {"total": 15655, "least_free": 512}}
+    change(result, "S1", "atomic", 1, memory_mb=windows)
+    assert "Linux 3,000 MB, Windows 512 MB." in document(result)
 
 
 def test_an_interruption_is_stated(result: dict[str, Any]) -> None:

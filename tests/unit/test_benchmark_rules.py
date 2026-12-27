@@ -21,7 +21,7 @@ import pytest
 from app.observability.metrics import clock
 from benchmark import rules, run_all
 from benchmark.load import stampede
-from benchmark.machine import Machine, Sample, Watch, describe
+from benchmark.machine import Machine, Sample, Watch, describe, memory, on_wsl
 from benchmark.rules import Evidence, rejections
 from benchmark.run_all import Bench, Record, order_of
 from benchmark.scenarios import (
@@ -102,6 +102,19 @@ def machine() -> Iterator[Machine]:
     machine = Machine()
     yield machine
     machine.close()
+
+
+def test_memory_is_recorded_for_linux_and_windows(machine: Machine) -> None:
+    with Watch(machine) as watch:
+        time.sleep(0.2)
+    assert watch.usage is not None
+    found = memory(watch.usage)
+    assert (found["windows"] is not None) == on_wsl()
+    for system in found.values():
+        assert system is None or 0 < system["least_free"] < system["total"]
+    before = Sample(1, 0, 0, windows_memory_mb=(16000, 900))
+    after = Sample(2, 0, 0, windows_memory_mb=(16000, 4000))
+    assert machine.usage(before, after).windows_memory_mb == (16000, 900)
 
 
 def test_a_computer_that_sleeps_is_noticed() -> None:
