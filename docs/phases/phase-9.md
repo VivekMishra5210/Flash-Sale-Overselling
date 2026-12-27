@@ -209,6 +209,9 @@ The rules are fixed now. Both are decided on the trial run (step 96), **before**
 - Memory: at least 3,940 MB of Linux and 2,563 MB of Windows stayed free in the trial's 18 runs.
 - The first try of the full-sale run crashed because of a mistake in my throwaway script, before any result. It was corrected and run once.
 
+**Result of step 97 (2026-12-27):** 54 of 54 runs valid, none rejected, not interrupted, in 74 minutes instead of the expected two hours. All numbers are in `docs/benchmarks.md`. Memory was lowest on Windows, at 1,388 MB free.
+The concurrency suite passed 20 of 20 before it, on the same commit, in four lanes with databases of their own.
+
 ### 9. Fresh clone
 **A new machine runs the README's own commands.** A GitHub workflow, started by hand and on changes to the README, takes a clean virtual machine, reads the quick start *out of the README*, and runs it line by line. If I forget a step
 that only works on your laptop, it fails. At the end the burst must be correct.
