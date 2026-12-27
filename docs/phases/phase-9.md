@@ -156,6 +156,10 @@ else on Linux and Windows. If the engine's use cannot be read, it counts as anot
 A rejected run is repeated, at most twice per cell; then the cell says "not measured". Rejected runs stay in the file with the reason, and `docs/benchmarks.md` lists them.
 **The median is only for speed. For correctness the worst run counts:** one violation in three runs means "violated". All three values are shown; if the fastest is more than 1.5 times the slowest, the cell is marked as unstable.
 
+**An interrupted measurement continues (step 94c, after the first trial was lost).** Every run is on the disk as soon as it is over, also in the search for the number of users and in the check of the client. `--resume FILE` makes again only the
+run that was cut off, of which nothing was written. A finished valid run is never repeated, so nobody can pick the better one of two. Rejected runs still count towards the limit of repeats. It refuses a file of another commit, other rules
+or other changed files. `docs/benchmarks.md` says when a measurement was interrupted. Tested with a real `SIGKILL` of the runner against a stand-in for the containers; stopping it half-way with the real containers comes right before the trial.
+
 ### 5. The clock
 **Neither correct nor only state: measure with a clock that is right.** All durations of Phase 9 use `CLOCK_MONOTONIC_RAW`, which [is not subject to these adjustments](https://man7.org/linux/man-pages/man2/clock_gettime.2.html).
 Each run also compares it with Windows and stores the difference (rule in question 4).

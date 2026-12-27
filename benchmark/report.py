@@ -272,7 +272,13 @@ def document(result: dict[str, Any]) -> str:
         "this page with that file.",
         f"Measured from {result['started']} to {result['finished']} at commit "
         f"`{result['commit']}`, with version {result['rules_version']} of the "
-        "[rules](../benchmark/rules.py). Repeat it with `make bench-all && make report`.",
+        "[rules](../benchmark/rules.py). Repeat it with `make bench-all && make report`."
+        + (
+            f" It was interrupted and continued {len(result['continued'])} times "
+            f"({', '.join(result['continued'])}); finished valid runs were kept, not repeated."
+            if result["continued"]
+            else ""
+        ),
         "## How to read this\n\n"
         f"- Every strategy ran {result['rounds']} times in every scenario, in a different order "
         "each round. Speeds and times are the median of these runs. **For correctness the worst "

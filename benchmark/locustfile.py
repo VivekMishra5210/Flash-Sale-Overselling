@@ -22,6 +22,7 @@ from app.observability.metrics import clock
 SALE = os.environ["BENCH_SALE"]
 MOCK = os.environ["BENCH_MOCK"]
 FOLDER = Path(os.environ["BENCH_FOLDER"])
+PARENT = int(os.environ["BENCH_PARENT"])
 # Only what ends between these two moments counts. The clock is the same in all processes.
 FROM, UNTIL = float(os.environ["BENCH_FROM"]), float(os.environ["BENCH_UNTIL"])
 
@@ -76,7 +77,15 @@ def _write_record() -> None:
     path.with_suffix(".part").rename(path)
 
 
+def _end_with_the_benchmark() -> None:
+    """If it was killed, nobody ends Locust, and its load would disturb the next run."""
+    while Path(f"/proc/{PARENT}").exists():
+        gevent.sleep(0.5)
+    os._exit(1)
+
+
 @events.init.add_listener  # type: ignore[untyped-decorator]
 def _start(environment: Any, **_: Any) -> None:
+    gevent.spawn(_end_with_the_benchmark)
     if not isinstance(environment.runner, MasterRunner):
         gevent.spawn(_write_record)

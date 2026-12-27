@@ -21,7 +21,8 @@ run behind one interface so the same load test compares them. The owner builds i
   Phase 6 (Redis + Lua strategy): merged into `main` (PR #7), CI green (confirmed 2026-12-25). Core tier complete.
   Phase 7 (Outbox relay, reconciliation, chaos): merged into `main` (PR #8), CI green (confirmed 2026-12-25).
   Phase 8 (Merchant separation, rate limits, waiting room, three containers): merged into `main` (PR #9), CI green (confirmed 2026-12-26).
-- **Next step:** continue Phase 9 after the last commit (`91 - …` to `99 - …`).
+- **Next step:** step 96, the trial run, **only when the owner says so** (2026-12-27: not before about 1 AM). First stop a short run half-way against the real containers and
+  continue it with `--resume`, then the trial, D50 and the 35 s, ADR-0009, then steps 97 to 99. Rules version 2 is approved (94b). Windows still sleeps after 20 minutes on mains power: keep it awake.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)

@@ -264,6 +264,147 @@ async def test_the_search_for_users_repeats_only_rejected_runs(tmp_path: Path) -
     assert len(users["runs"]) == 6
 
 
+class Killed(Exception):
+    """Stands for a kill: nothing after it happens."""
+
+
+class StandKilledAfter(FakeStand):
+    async def run(self, *_: Any) -> dict[str, Any]:
+        if not self.runs:
+            raise Killed
+        return await super().run()
+
+
+def continued(bench: Bench, *runs: dict[str, Any]) -> Bench:
+    """What a new process has: the file, and nothing else."""
+    record = Record(bench.record.path, json.loads(bench.record.path.read_text()))
+    return Bench(cast(Stand, StandKilledAfter(*runs)), cast(Machine, QuietMachine()), record)
+
+
+async def test_after_a_kill_only_the_run_that_was_cut_off_is_made_again(tmp_path: Path) -> None:
+    """One run per life of the process, for S1 with two strategies and two rounds."""
+    names = ("naive", "atomic")
+    bench = bench_with(tmp_path)
+    bench.record.save()
+    asleep = replace(GOOD, pulse_gap_s=5.0)
+    lives: list[tuple[str, dict[str, Any]]] = [
+        ("naive", {}),
+        ("atomic", {"evidence": asleep}),
+        ("atomic", {}),
+        ("naive", {"oversold": 7}),
+        ("atomic", {}),
+    ]
+    written: list[dict[str, Any]] = []
+    for number, (strategy, changes) in enumerate(lives):
+        # The first is the uncounted run after a start.
+        runs = a_run(), a_run(strategy=strategy, per_second=float(number), **changes)
+        bench = continued(bench, *runs)
+        if number < len(lives) - 1:
+            with pytest.raises(Killed):
+                await bench.everything(2, ["S1"], names)
+        else:
+            await bench.everything(2, ["S1"], names)
+        now = json.loads(bench.record.path.read_text())["runs"]
+        assert now[:-1] == written  # nothing that was finished has changed or was repeated
+        written = now
+    assert [run["per_second"] for run in written] == [0, 1, 2, 3, 4]
+    assert [bool(run["rejected"]) for run in written] == [False, True, False, False, False]
+    assert bench.record.content["finished"]
+
+
+_SLOW_BENCH = """
+import asyncio, sys
+from pathlib import Path
+from tests.unit.test_benchmark_rules import FakeStand, a_run, bench_with
+
+class SlowStand(FakeStand):
+    async def run(self, *_):
+        await asyncio.sleep(0.3)
+        return a_run(strategy=self.strategy)
+
+bench = bench_with(Path(sys.argv[1]))
+bench.stand = SlowStand()
+bench.record.save()
+asyncio.run(bench.everything(3, ["S1"], ("naive", "atomic")))
+"""
+
+
+def test_a_process_killed_half_way_leaves_a_file_that_can_be_continued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real SIGKILL: no `finally` and no exit handler runs."""
+    path = tmp_path / "bench-x.json"
+    process = subprocess.Popen([sys.executable, "-c", _SLOW_BENCH, str(tmp_path)])
+    try:
+        until = time.monotonic() + 30
+        while not path.exists() or len(json.loads(path.read_text())["runs"]) < 3:
+            assert process.poll() is None and time.monotonic() < until
+            time.sleep(0.02)
+    finally:
+        process.kill()
+        process.wait()
+    left = json.loads(path.read_text())
+    assert "finished" not in left
+    assert 3 <= len(left["runs"]) < 6
+    missing = 6 - len(left["runs"])
+
+    bench = Bench(
+        cast(Stand, FakeStand(*(a_run() for _ in range(20)))),
+        cast(Machine, QuietMachine()),
+        Record(path, left),
+    )
+    before = json.loads(path.read_text())["runs"]
+    measured: list[Any] = []
+    really = bench.measure
+
+    async def measure(*arguments: Any) -> dict[str, Any]:
+        measured.append(arguments)
+        return {**await really(*arguments), "strategy": bench.stand.strategy}
+
+    monkeypatch.setattr(bench, "measure", measure)
+    asyncio.run(bench.everything(3, ["S1"], ("naive", "atomic")))
+    after = json.loads(path.read_text())
+    assert after["runs"][: len(before)] == before
+    assert len(measured) == missing
+    cells = {(run["strategy"], run["round"]) for run in after["runs"]}
+    assert len(after["runs"]) == len(cells) == 6
+
+
+async def test_the_search_for_users_continues_after_a_kill(tmp_path: Path) -> None:
+    def tried(users: int, p95: float, **changes: Any) -> dict[str, Any]:
+        return a_run(strategy="atomic", latency_ms={"p95": p95}, errors=0.0, users=users, **changes)
+
+    bench = bench_with(tmp_path)
+    bench.record.content.update(
+        users={"chosen": None, "most": {}, "runs": []}, client_ceilings={"journeys": [1.0]}
+    )
+    bench.record.save()
+    asleep = {"evidence": replace(GOOD, pulse_gap_s=5.0)}
+    for run in (tried(5, 1), tried(10, 1, **asleep), tried(10, 2)):
+        bench = continued(bench, run)
+        with pytest.raises(Killed):
+            await bench.find_users(("atomic",))
+    bench = continued(bench, tried(15, 1000))
+    await bench.find_users(("atomic",))
+    users = json.loads(bench.record.path.read_text())["users"]
+    assert [run["users"] for run in users["runs"]] == [5, 10, 10, 15]
+    assert users["chosen"] == 10
+
+
+async def test_rejected_tries_count_across_a_kill(tmp_path: Path) -> None:
+    asleep = a_run(strategy="atomic", users=5, evidence=replace(GOOD, pulse_gap_s=5.0))
+    bench = bench_with(tmp_path)
+    bench.record.content.update(
+        users={"chosen": None, "most": {}, "runs": []}, client_ceilings={"journeys": [1.0]}
+    )
+    bench.record.save()
+    bench = continued(bench, asleep, asleep)
+    with pytest.raises(Killed):
+        await bench.find_users(("atomic",))
+    with pytest.raises(RuntimeError, match="no valid run"):
+        await continued(bench, asleep, a_run(strategy="atomic", users=5)).find_users(("atomic",))
+
+
 def test_every_strategy_has_every_place_in_the_order() -> None:
     orders = [order_of(round_) for round_ in range(3)]
     assert all(sorted(order) == sorted(ALL) for order in orders)
@@ -288,6 +429,21 @@ async def test_a_file_of_another_commit_is_not_continued(tmp_path: Path) -> None
     path.write_text(json.dumps({"commit": "0" * 40, "rules_version": rules.VERSION}))
     with pytest.raises(SystemExit, match="another commit"):
         await run_all.run(argparse.Namespace(resume=path, trial=False))
+
+
+async def test_a_file_begun_with_other_changes_or_complete_is_not_continued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "bench-x.json"
+    known = {"commit": run_all.git("rev-parse", "HEAD"), "rules_version": rules.VERSION}
+    path.write_text(json.dumps({**known, "changed_files": [], "finished": "now"}))
+    arguments = argparse.Namespace(resume=path, trial=True)
+    monkeypatch.setattr(run_all, "uncommitted", lambda: " M app/main.py")
+    with pytest.raises(SystemExit, match="other files"):
+        await run_all.run(arguments)
+    monkeypatch.setattr(run_all, "uncommitted", lambda: "")
+    with pytest.raises(SystemExit, match="complete"):
+        await run_all.run(arguments)
 
 
 # --- numbers ---
@@ -393,6 +549,42 @@ def test_locust_makes_journeys_and_we_take_the_times(server: tuple[int, list[str
     assert run["errors"] == pytest.approx(failed / requests, abs=1e-4)
     assert run["latency_ms"]["p50"] >= 50
     assert run["journey_ms"]["p50"] >= 150
+
+
+def _processes_with(text: str) -> list[int]:
+    found = []
+    for folder in Path("/proc").glob("[0-9]*"):
+        try:
+            if text.encode() in (folder / "environ").read_bytes():
+                found.append(int(folder.name))
+        except OSError:
+            continue
+    return found
+
+
+def test_locust_does_not_outlive_a_killed_benchmark(server: tuple[int, list[str]]) -> None:
+    port, asked = server
+    mark = uuid.uuid4()
+    code = (
+        "import uuid\n"
+        "from dataclasses import replace\n"
+        "from benchmark.scenarios import S2, journeys\n"
+        f"journeys({port}, uuid.UUID('{mark}'), 2, replace(S2, ramp_s=30), mock_port={port})\n"
+    )
+    process = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        until = time.monotonic() + 30
+        while not any("reservations" in line for line in asked):
+            assert process.poll() is None and time.monotonic() < until
+            time.sleep(0.1)
+        assert _processes_with(f"BENCH_SALE={mark}")
+    finally:
+        process.kill()
+        process.wait()
+    until = time.monotonic() + 10
+    while _processes_with(f"BENCH_SALE={mark}"):
+        assert time.monotonic() < until, "Locust is still running"
+        time.sleep(0.1)
 
 
 def test_watch_measures_its_own_length(machine: Machine) -> None:

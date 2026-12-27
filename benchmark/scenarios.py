@@ -284,6 +284,7 @@ def journeys(
             "BENCH_SALE": str(sale_id),
             "BENCH_MOCK": f"http://{HOST}:{mock_port or PORTS['MOCK_PAYMENT_PORT']}",
             "BENCH_FOLDER": folder,
+            "BENCH_PARENT": str(os.getpid()),
             "BENCH_FROM": str(began + scenario.ramp_s),
             "BENCH_UNTIL": str(until),
             "PYTHONWARNINGS": "ignore",

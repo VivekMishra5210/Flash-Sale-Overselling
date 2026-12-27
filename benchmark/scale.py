@@ -173,6 +173,9 @@ def constant_answer(answer: str = '409 \'{"code":"SOLD_OUT"}\'') -> Iterator[str
         done = subprocess.run(["docker", *arguments], capture_output=True, text=True, check=True)
         return done.stdout.strip()
 
+    # One that a killed benchmark has left behind would still hold the port.
+    if left := docker("ps", "-aq", "--filter", "name=^flashguard-ceiling-[0-9a-f]{8}$").split():
+        docker("rm", "-f", *left)
     config = CONSTANT_ANSWER.replace("ANSWER", answer)
     script = f"cat > /etc/nginx/nginx.conf <<'END'\n{config}END\nexec nginx -g 'daemon off;'"
     docker("run", "-d", "--name", name, "-p", f"127.0.0.1:{CEILING_PORT}:8080", "nginx:1.30-alpine",

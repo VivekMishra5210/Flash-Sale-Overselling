@@ -6,7 +6,8 @@
 
 It runs against the stack of benchmark/chaos.py, never the dev stack. Every run is written to
 benchmark/results/bench-<time>.json as soon as it is over, whatever it says. Whether it counts is
-decided by benchmark/rules.py. A valid run is never repeated.
+decided by benchmark/rules.py. A valid run is never repeated, not even after an interruption: only
+the run that was cut off, of which nothing was written, is made again.
 
 --try accepts uncommitted changes and writes to a trial-*.json, which benchmark/report.py ignores.
 """
@@ -14,11 +15,12 @@ decided by benchmark/rules.py. A valid run is never repeated.
 import argparse
 import asyncio
 import json
+import os
 import statistics
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
@@ -88,9 +90,18 @@ class Record:
         return found
 
     def save(self) -> None:
+        """On the disk when this returns, so that not even a crash of the computer takes it away."""
         part = self.path.with_suffix(".part")
-        part.write_text(json.dumps(self.content, indent=1) + "\n")
+        with part.open("w") as file:
+            file.write(json.dumps(self.content, indent=1) + "\n")
+            file.flush()
+            os.fsync(file.fileno())
         part.rename(self.path)
+        folder = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
     def has(self, scenario: str, strategy: str, round_: int) -> bool:
         return any(
@@ -106,32 +117,37 @@ class Record:
         )
 
 
-async def ceilings(machine: Machine) -> dict[str, list[float]]:
-    """What the client reaches against an nginx that does nothing. Three times each."""
-    found: dict[str, list[float]] = {}
+async def ceilings(
+    machine: Machine, found: dict[str, list[float]], save: Callable[[], None]
+) -> None:
+    """What the client reaches against an nginx that does nothing. Adds to `found` what is missing
+    of three times each."""
     with constant_answer() as url:
         port = int(url.rsplit(":", 1)[1])
         await asyncio.sleep(1)
         for buyers in sorted({s.buyers for s in SCENARIOS.values() if s.buyers}):
-            for _ in range(3):
+            reached = found.setdefault(str(buyers), [])
+            while len(reached) < 3:
                 machine.wait_until_quiet(QUIET_BELOW, 2, PATIENCE_S)
                 result = await asyncio.to_thread(
                     stampede, HOST, port, uuid.uuid4(), buyers, CLIENT_PROCESSES
                 )
                 if set(result.outcomes) != {"409 SOLD_OUT"}:
                     raise RuntimeError(f"the client is not reliable: {result.outcomes}")
-                found.setdefault(str(buyers), []).append(round(result.per_second, 1))
+                reached.append(round(result.per_second, 1))
+                save()
     with constant_answer(f"201 '{JOURNEY_ANSWER}'") as url:
         port = int(url.rsplit(":", 1)[1])
         await asyncio.sleep(1)
         short = replace(S2, ramp_s=6, measured_s=8)
-        for _ in range(3):
+        reached = found.setdefault("journeys", [])
+        while len(reached) < 3:
             machine.wait_until_quiet(QUIET_BELOW, 2, PATIENCE_S)
             run = await asyncio.to_thread(journeys, port, uuid.uuid4(), 100, short, port)
             if run["errors"] or not run["per_second"]:
                 raise RuntimeError(f"Locust is not reliable: {run['outcomes']}")
-            found.setdefault("journeys", []).append(run["per_second"])
-    return found
+            reached.append(run["per_second"])
+            save()
 
 
 class Bench:
@@ -170,6 +186,25 @@ class Bench:
             self.record.save()
             say(summary(run))
 
+    async def try_users(self, scenario: Scenario, users: int) -> dict[str, Any]:
+        """The valid run with this many users: the one in the file, or a new one."""
+        search = self.record.content["users"]["runs"]
+        known = [
+            run for run in search
+            if (run["strategy"], run["users"]) == (self.stand.strategy, users)
+        ]  # fmt: skip
+        for run in known:
+            if not run["rejected"]:
+                return dict(run)
+        for _ in range(rules.REPEATS_PER_CELL + 1 - len(known)):
+            run = await self.measure(scenario, users)
+            search.append(run)
+            self.record.save()
+            say(summary(run))
+            if not run["rejected"]:
+                return run
+        raise RuntimeError(f"no valid run with {users} users")
+
     async def find_users(self, strategies: tuple[str, ...]) -> None:
         """The most users with whom every strategy still answers quickly (docs/plan.md, 12.2)."""
         search = self.record.content["users"]
@@ -180,14 +215,7 @@ class Bench:
             await self.stand.use(strategy, 1)
             best = 0
             for users in USERS_TRIED:
-                for _ in range(rules.REPEATS_PER_CELL + 1):
-                    run = await self.measure(short, users)
-                    search["runs"].append(run)
-                    say(summary(run))
-                    if not run["rejected"]:
-                        break
-                else:
-                    raise RuntimeError(f"no valid run with {users} users")
+                run = await self.try_users(short, users)
                 if users_are_too_many(run):
                     break
                 best = users
@@ -258,6 +286,11 @@ async def run(args: argparse.Namespace) -> Path:
         content = record.content
         if (content["commit"], content["rules_version"]) != (commit, rules.VERSION):
             raise SystemExit("this file belongs to another commit or other rules; start a new one")
+        # The commit alone does not say it: --try accepts changes that are not committed.
+        if content["changed_files"] != uncommitted().splitlines():
+            raise SystemExit("other files are changed than when this file was begun")
+        if content["finished"]:
+            raise SystemExit("this file is complete; nothing is left to measure")
         content["continued"].append(started.isoformat(timespec="seconds"))
     else:
         name = f"{'trial' if args.trial else 'bench'}-{started:%Y%m%dT%H%M%SZ}.json"
@@ -287,9 +320,8 @@ async def run(args: argparse.Namespace) -> Path:
     with open_machine() as machine:
         stand = Stand(stack, create_sessionmaker(engine, every_merchant=True), machine)
         try:
-            if not content["client_ceilings"]:
-                content["client_ceilings"] = await ceilings(machine)
-                say(f"the client alone, per second: {content['client_ceilings']}")
+            await ceilings(machine, content["client_ceilings"], record.save)
+            say(f"the client alone, per second: {content['client_ceilings']}")
             first = order_of(0, tuple(content["strategies"]))[0]
             stack.down()  # an empty database, and images built now
             await asyncio.to_thread(stack.up, {**SETTINGS, "INVENTORY_STRATEGY": first})

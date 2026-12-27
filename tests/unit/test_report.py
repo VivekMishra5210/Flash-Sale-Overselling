@@ -37,7 +37,8 @@ def a_run(scenario: str, strategy: str, round_: int, **changes: Any) -> dict[str
 def result() -> dict[str, Any]:
     return {
         "file": "bench-20270101T000000Z.json", "commit": "abcdef0123456789", "changed_files": [],
-        "rules_version": rules.VERSION, "started": "s", "finished": "f", "rounds": 3,
+        "rules_version": rules.VERSION, "started": "s", "finished": "f", "continued": [],
+        "rounds": 3,
         "only": sorted(SCENARIOS), "strategies": list(ALL), "settings": {"DB_POOL_SIZE": "20"},
         "machine": {"cpu": "A CPU", "threads": 16, "memory_mb": 7578},
         "client_ceilings": {"2000": [1.0, 5000.0, 9000.0], "journeys": [2.0]},
@@ -63,6 +64,11 @@ def change(result: dict[str, Any], scenario: str, strategy: str, round_: int, **
 def row(table: str, strategy: str) -> list[str]:
     [line] = [line for line in table.splitlines() if line.startswith(f"| `{strategy}`")]
     return [value.strip() for value in line.strip("|").split("|")]
+
+
+def test_an_interruption_is_stated(result: dict[str, Any]) -> None:
+    assert "interrupted" not in document(result)
+    assert "continued 2 times (noon, one)" in document(result | {"continued": ["noon", "one"]})
 
 
 def test_the_median_for_speed(result: dict[str, Any]) -> None:
