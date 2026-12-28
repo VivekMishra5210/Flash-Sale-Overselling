@@ -8,17 +8,17 @@ that you can repeat: six ways to take a unit from the stock, under the same load
 <!-- benchmarks:start -->
 | Strategy | Always correct? | Units oversold, [1 container](docs/benchmarks.md#s1) | Units oversold, [3 containers](docs/benchmarks.md#s3) | Burst, 1 container: answers/s | Burst, 3 containers: answers/s | [Journey](docs/benchmarks.md#s2): purchases/s | Journey: p95 of a reserve |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `naive` | **no** | 1,671 | - | 159.2 | - | - | - |
-| `local_lock` | **no** | 0 | 178 | 227.3 | 470.4 | - | - |
-| `pessimistic` | yes | 0 | 0 | 298.3 | 598.1 | 38.7 | 888 ms |
-| `atomic` | yes | 0 | 0 | 295.6 | 600.0 | 39.0 | 753 ms |
-| `optimistic` | yes | 0 | 0 | 224.1 | 309.7 | - | - |
-| `redis_lua` | yes | 0 | 0 | 227.4 | 632.2 | 31.3 | 462 ms |
+| `naive` | **no** | 1,640 | - | 155.1 | - | - | - |
+| `local_lock` | **no** | 0 | 186 | 224.8 | 456.7 | - | - |
+| `pessimistic` | yes | 0 | 0 | 298.0 | 614.7 | 38.4 | 875 ms |
+| `atomic` | yes | 0 | 0 | 297.6 | 602.5 | 38.1 | 772 ms |
+| `optimistic` | yes | 0 | 0 | 219.0 | 290.8 | - | - |
+| `redis_lua` | yes | 0 | 0 | 228.2 | 613.2 | 30.8 | 468 ms |
 
 Burst: 2,000 buyers at the same moment for 100 units. Journey: 25 buyers reserve, check out and pay without a pause.
 Speeds are the median of 3 runs; for correctness the worst run counts. ⚠ = the fastest run was more than 1.5 times as fast as the slowest. - = not tested.
 Client, API, Postgres and Redis shared one laptop (AMD Ryzen 7 7840HS w/ Radeon 780M Graphics, 16 threads, 7.4 GB for all of them). Compare the strategies with each other, not with other systems.
-Source: [`bench-20261227T213347Z.json`](benchmark/results/bench-20261227T213347Z.json), commit `3286afc`. All runs: [docs/benchmarks.md](docs/benchmarks.md).
+Source: [`bench-20261227T230933Z.json`](benchmark/results/bench-20261227T230933Z.json), commit `30641a8`. All runs: [docs/benchmarks.md](docs/benchmarks.md).
 <!-- benchmarks:end -->
 
 **What the table shows**

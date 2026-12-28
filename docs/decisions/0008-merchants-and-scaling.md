@@ -34,6 +34,7 @@ This is nginx's default. `non_idempotent` must never be added: reserve and check
 - **Read timeout 35 s**, longer than our own 30 s for a database connection, so a busy container answers for itself.
 - **Containers are found by one name** in Docker's DNS, asked every 2 s. A request that is just connecting to a dead container when the name changes gets a `504` and no second try. The connect
   timeout of 0.3 s keeps that window small.
+- **A failed lookup is repeated after 1 s** (`resolver_timeout`, added in Phase 9). With nginx's default it kept the old addresses for 30 s, so replaced containers stayed unknown although they were healthy; in the worst case every buyer got a `502`.
 - **Shutdown:** uvicorn goes on answering for 3 s while closing each connection, then finishes within 5 s, inside Docker's 10 s. Idle connections stay open 75 s, longer than nginx's 60 s.
 
 - **Polls are never logged**, because their path contains the ticket. Decided by the path for the whole server (since Phase 9): refused and failed polls are answered from another location, where a setting of the poll's

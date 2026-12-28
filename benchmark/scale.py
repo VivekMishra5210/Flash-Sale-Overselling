@@ -43,6 +43,10 @@ FURTHER = ("api_b", "api_c")
 # thousands of closed connections still occupy cannot be opened.
 CEILING_PORT = 18090
 SERVICES = ("nginx", "postgres", "redis")
+# Run inside a container with `docker exec` because the port is not published.
+READ_METRICS = (
+    "import urllib.request as u;print(u.urlopen('http://127.0.0.1:9100/metrics').read().decode())"
+)
 CONSTANT_ANSWER = """
 worker_processes 4;
 worker_rlimit_nofile 40000;
@@ -93,6 +97,8 @@ class Stand:
                 await until_ready(url)
             self.running = containers
             await asyncio.sleep(3)
+        if containers == 3:
+            await until_nginx_uses_all(self.stack)
 
     async def measure(self, units: int, processes: int, through: str = "nginx") -> Run:
         strategy, _ = self.strategy
@@ -162,6 +168,34 @@ async def until_ready(url: str) -> None:
                 pass
             await asyncio.sleep(0.2)
     raise RuntimeError(f"{url} does not start")
+
+
+async def until_nginx_uses_all(stack: ChaosStack) -> None:
+    """Three containers that are ready are not yet three that nginx sends requests to: after a
+    failed lookup it goes on with old addresses. Without this check such a run would count."""
+
+    def answered(name: str) -> float:
+        text = stack.run_in(name, "python", "-c", READ_METRICS)
+        return sum(
+            float(line.rpartition(" ")[2])
+            for line in text.splitlines()
+            if line.startswith("flashguard_http_request_seconds_count")
+        )
+
+    names = ("api", *FURTHER)
+    for _ in range(30):
+        before = [await asyncio.to_thread(answered, name) for name in names]
+        async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+            answers = await asyncio.gather(
+                *(client.get(f"{NGINX}/healthz") for _ in range(60)), return_exceptions=True
+            )
+        after = [await asyncio.to_thread(answered, name) for name in names]
+        good = all(isinstance(one, httpx.Response) and one.is_success for one in answers)
+        # An even share is 20. More than a few, because Docker's health checks count as well.
+        if good and all(new - old >= 10 for old, new in zip(before, after, strict=True)):
+            return
+        await asyncio.sleep(1)
+    raise RuntimeError("nginx does not send requests to all three containers")
 
 
 @contextmanager

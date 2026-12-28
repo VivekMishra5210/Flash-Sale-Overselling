@@ -217,6 +217,19 @@ in the poll's own location, but nginx gives these answers from another one. Its 
 for `429` and `502`.
 `infra/` is part of what was measured, so **everything is measured again**, although the fix only concerns the log. This was decided before the second result existed. The first file stays in the repo.
 
+**The second measurement (`bench-20261227T230933Z.json`, commit `30641a8`):** 54 of 54 runs valid, none rejected, 74 minutes. At least 3,662 MB of Linux and 1,258 MB of Windows stayed free.
+**The same commit in a fresh clone:** 54 valid runs and one rejected; at least 3,067 and 456 MB free. The same strategies were correct and the same ones oversold. The medians were between 0.1% higher and 11.6% lower.
+
+**A second bug, found in these results (97b):** three of the 31 S3 runs did not use three containers. In one of each measurement a single container did all the work (`optimistic` 218.9/s, `pessimistic` 271.8/s), and these count as
+valid. In the third, in the clone, nginx reached no container: 2,000 times `502`. It was rejected, but only by luck, for the CPU use of other programs; no rule looks at errors, on purpose.
+- **Cause:** while containers are replaced, Docker's DNS now and then answers "server failure". nginx then keeps the old addresses and asks again only after `resolver_timeout`, 30 s by default
+  ([source](https://github.com/nginx/nginx/blob/stable-1.30/src/http/modules/ngx_http_upstream_zone_module.c)). Until then healthy containers with new addresses get nothing. Reproduced in 2 of 30 starts, both right after such an answer.
+- **Fix:** `resolver_timeout 1s`. A new test makes exactly one lookup fail; it fails with the old configuration.
+- **The benchmark** now checks before a run with three containers that nginx reaches all of them, and stops otherwise. This looks at the state before the run and never at a result, so the rules stay at version 2.
+- **Older results:** in every run behind D50, the trial and the comparison of Phase 8, the load was even. They stand.
+
+Because `infra/` and the benchmark changed, **everything is measured a third time**, here and in the clone, decided before the third result existed. No single run was taken out or replaced by hand. All files stay in the repo.
+
 ### 9. Fresh clone
 **A new machine runs the README's own commands.** A GitHub workflow, started by hand and on changes to the README, takes a clean virtual machine, reads the quick start *out of the README*, and runs it line by line. If I forget a step
 that only works on your laptop, it fails. At the end the burst must be correct.

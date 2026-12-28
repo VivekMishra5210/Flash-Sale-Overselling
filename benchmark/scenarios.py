@@ -26,7 +26,7 @@ from benchmark.load import stampede
 from benchmark.machine import Machine, Usage, Watch, cores, memory, on_wsl
 from benchmark.rules import Evidence
 from benchmark.sales import insert_sale
-from benchmark.scale import until_ready
+from benchmark.scale import READ_METRICS, until_nginx_uses_all, until_ready
 
 HOST = "127.0.0.1"
 ALL = ("naive", "local_lock", "pessimistic", "atomic", "optimistic", "redis_lua")
@@ -48,10 +48,6 @@ USERS_TRIED = (5, 10, 15, 25, 50, 100, 200, 400, 800)
 USERS_TRIAL_S = 30.0
 MOST_P95_S = 1.0  # for a reserve in S2, with less than this share of errors
 MOST_ERRORS = 0.01
-# Run inside a container with `docker exec` because the port is not published.
-_READ_METRICS = (
-    "import urllib.request as u;print(u.urlopen('http://127.0.0.1:9100/metrics').read().decode())"
-)
 _SUMS = ("http_request_seconds", "lease_seconds", "lock_wait_seconds", "db_pool_busy_seconds",
          "version_conflicts", "retries")  # fmt: skip
 
@@ -127,6 +123,8 @@ class Stand:
         for port in ("API_PORT", "API_B_PORT", "API_C_PORT")[:containers]:
             await until_ready(f"http://{HOST}:{PORTS[port]}")
         await asyncio.sleep(3)  # nginx looks for containers every 2 s
+        if containers == 3:
+            await until_nginx_uses_all(self.stack)
 
     def apis(self) -> list[str]:
         return ["api", *FURTHER_APIS][: self.containers]
@@ -156,7 +154,7 @@ class Stand:
     def server_sums(self) -> dict[str, float]:
         total: dict[str, float] = {}
         for name in self.apis():
-            for key, value in sums(self.stack.run_in(name, "python", "-c", _READ_METRICS)).items():
+            for key, value in sums(self.stack.run_in(name, "python", "-c", READ_METRICS)).items():
                 total[key] = total.get(key, 0) + value
         return total
 
