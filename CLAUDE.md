@@ -10,7 +10,7 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 9 (observability, benchmarks, documentation), branch `phase-9-benchmarks-docs`: plan approved 2026-12-26, **being built**.
+- **Current phase:** Phase 9 (observability, benchmarks, documentation), branch `phase-9-benchmarks-docs`: **built 2026-12-28**, waiting for the owner's review and merge (merge commit, not squash: the result files name commits).
   Plan and report: `docs/phases/phase-9.md`.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
@@ -21,7 +21,7 @@ run behind one interface so the same load test compares them. The owner builds i
   Phase 6 (Redis + Lua strategy): merged into `main` (PR #7), CI green (confirmed 2026-12-25). Core tier complete.
   Phase 7 (Outbox relay, reconciliation, chaos): merged into `main` (PR #8), CI green (confirmed 2026-12-25).
   Phase 8 (Merchant separation, rate limits, waiting room, three containers): merged into `main` (PR #9), CI green (confirmed 2026-12-26).
-- **Next step:** step 97, the final measurement (54 runs, code frozen), then `docs/architecture.md`, then steps 98 and 99. The owner approved all of them (2026-12-28).
+- **Next step:** the owner pushes, opens the pull request, waits for CI and the workflow `quickstart` (it starts by itself on the push), and merges. Step 98 (published image) was skipped. No next phase is approved.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
@@ -279,6 +279,12 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D69 (2026-12-25, by Claude) Postgres ends a transaction of the API that pauses for 5 s: a frozen container must not keep row locks. → ADR-0008
 - D70 (2026-12-25, by Claude) An expired token may take over a crashed `redis_lua` request only if Redis knows its reservation. → ADR-0007
 - D71 (2026-12-25, by Claude) 35 s without admission after a lost queue: 30 s for the polls, 5 s for a clock that is corrected. → ADR-0007
+
+Phase 9 notes (small, reversible; no ADR):
+- nginx needs `resolver_timeout 1s`: with the default it keeps old addresses for 30 s after a failed lookup, and healthy containers get no requests (ADR-0008).
+- What nginx logs is decided by the path (`map $uri $logged`), not in a location: a refused or failed poll is answered from another location, and tickets got into the log.
+- A change of `app/`, `workers/`, `infra/` or `benchmark/` after a measurement makes the numbers old: `report.py --check` names it. Measure everything again, never single runs.
+- Result files stay in the repo, also the older `bench-*.json`; the report uses the newest complete one.
 
 Phase 8 notes (small, reversible; no ADR):
 - On the owner's laptop (WSL) the wall clock jumps about 1.3 s forward every 30 s, because the monotonic clock runs too slow. Tests about rates must use Redis's clock.

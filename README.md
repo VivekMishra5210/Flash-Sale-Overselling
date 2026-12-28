@@ -8,17 +8,17 @@ that you can repeat: six ways to take a unit from the stock, under the same load
 <!-- benchmarks:start -->
 | Strategy | Always correct? | Units oversold, [1 container](docs/benchmarks.md#s1) | Units oversold, [3 containers](docs/benchmarks.md#s3) | Burst, 1 container: answers/s | Burst, 3 containers: answers/s | [Journey](docs/benchmarks.md#s2): purchases/s | Journey: p95 of a reserve |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `naive` | **no** | 1,640 | - | 155.1 | - | - | - |
-| `local_lock` | **no** | 0 | 186 | 224.8 | 456.7 | - | - |
-| `pessimistic` | yes | 0 | 0 | 298.0 | 614.7 | 38.4 | 875 ms |
-| `atomic` | yes | 0 | 0 | 297.6 | 602.5 | 38.1 | 772 ms |
-| `optimistic` | yes | 0 | 0 | 219.0 | 290.8 | - | - |
-| `redis_lua` | yes | 0 | 0 | 228.2 | 613.2 | 30.8 | 468 ms |
+| `naive` | **no** | 1,670 | - | 155.9 | - | - | - |
+| `local_lock` | **no** | 0 | 174 | 228.6 | 467.5 | - | - |
+| `pessimistic` | yes | 0 | 0 | 289.9 | 609.0 | 37.4 | 922 ms |
+| `atomic` | yes | 0 | 0 | 296.1 | 587.0 | 38.2 | 782 ms |
+| `optimistic` | yes | 0 | 0 | 218.2 | 295.8 | - | - |
+| `redis_lua` | yes | 0 | 0 | 232.6 | 589.6 | 30.8 | 467 ms |
 
 Burst: 2,000 buyers at the same moment for 100 units. Journey: 25 buyers reserve, check out and pay without a pause.
 Speeds are the median of 3 runs; for correctness the worst run counts. ⚠ = the fastest run was more than 1.5 times as fast as the slowest. - = not tested.
 Client, API, Postgres and Redis shared one laptop (AMD Ryzen 7 7840HS w/ Radeon 780M Graphics, 16 threads, 7.4 GB for all of them). Compare the strategies with each other, not with other systems.
-Source: [`bench-20261227T230933Z.json`](benchmark/results/bench-20261227T230933Z.json), commit `30641a8`. All runs: [docs/benchmarks.md](docs/benchmarks.md).
+Source: [`bench-20261228T021257Z.json`](benchmark/results/bench-20261228T021257Z.json), commit `ea54096`. All runs: [docs/benchmarks.md](docs/benchmarks.md).
 <!-- benchmarks:end -->
 
 **What the table shows**
@@ -26,7 +26,7 @@ Source: [`bench-20261227T230933Z.json`](benchmark/results/bench-20261227T230933Z
 - **`redis_lua` is not the fastest here.** With one container it is slower in a burst than `atomic` and `pessimistic`, partly because every request still needs a lease in Postgres ([measured in ADR-0009](docs/decisions/0009-measuring.md)). With three containers these three are about
   equal. In a steady stream of purchases it completes fewer of them, but a reserve waits less.
 - **`local_lock` looks correct in a burst on one container** and oversells with three. That is why it is dangerous.
-- With one container the limit is the API: its single Python process uses almost a whole core, while Postgres and Redis have time left.
+- With one container the limit is the API: its single Python process uses almost a whole core (less with `local_lock`, where requests wait for the lock), while Postgres and Redis have time left.
 
 ## The problem
 

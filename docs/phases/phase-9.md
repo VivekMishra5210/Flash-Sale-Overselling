@@ -230,6 +230,13 @@ valid. In the third, in the clone, nginx reached no container: 2,000 times `502`
 
 Because `infra/` and the benchmark changed, **everything is measured a third time**, here and in the clone, decided before the third result existed. No single run was taken out or replaced by hand. All files stay in the repo.
 
+**The third measurement, the one in `docs/benchmarks.md` (`bench-20261228T021257Z.json`, commit `ea54096`):** 54 of 54 runs valid, none rejected, not interrupted, 75 minutes. No request without an answer or with a `5xx`, and an even load in all 15 runs with
+three containers. At least 3,740 MB of Linux and 438 MB of Windows stayed free; other programs used at most 10.3% of the CPU.
+**The same commit in a new clone** (no `.env`, own project name and ports): 54 of 54 valid, none rejected, at least 3,107 and 406 MB free. **Reproduced:** the same strategies are correct, the same ones oversell, and S2 found 25 users again.
+The medians differ by at most 6.3% (`naive` in S1); 17 of 18 are within 5%.
+
+**Step 98 was skipped** by the owner's rule (question 8): there was trouble before it.
+
 ### 9. Fresh clone
 **A new machine runs the README's own commands.** A GitHub workflow, started by hand and on changes to the README, takes a clean virtual machine, reads the quick start *out of the README*, and runs it line by line. If I forget a step
 that only works on your laptop, it fails. At the end the burst must be correct.
