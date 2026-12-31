@@ -2,12 +2,12 @@
 
 import asyncio
 import os
-import time
 import uuid
 from collections.abc import AsyncIterator
 
 import pytest
 
+from benchmark import load
 from benchmark.load import Connection, burst, in_processes
 from benchmark.waiting_room import quantiles
 
@@ -74,7 +74,9 @@ async def test_a_burst_sends_every_request_once(server: Server) -> None:
 
 
 def _who(_: int) -> int:
-    time.sleep(0.3)
+    # As the real jobs do. Without it a fast worker can finish one job and take a second one before
+    # the last worker has started. If the jobs do not all run at once, this fails after 30 s.
+    load._barrier.wait(30)
     return os.getpid()
 
 
