@@ -1,0 +1,352 @@
+[
+ {
+  "scenario": "C4",
+  "strategy": "redis_lua",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.24,
+  "settled_after_s": 6.28,
+  "max_waiting_events": 24,
+  "sold": 51,
+  "paid_late_or_refunded": 7,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 14,
+   "POST checkout 201": 58,
+   "POST reservations 201": 84,
+   "POST reservations SOLD_OUT": 66
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "buyers_waited_s": {
+    "requests": 222,
+    "median": 0.024,
+    "longer_than_1_s": 0,
+    "longest": 0.22
+   }
+  }
+ },
+ {
+  "scenario": "C4",
+  "strategy": "redis_lua",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.13,
+  "settled_after_s": 4.03,
+  "max_waiting_events": 10,
+  "sold": 53,
+  "paid_late_or_refunded": 7,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 13,
+   "POST checkout 201": 60,
+   "POST checkout HOLD_EXPIRED": 2,
+   "POST reservations 201": 86,
+   "POST reservations SOLD_OUT": 64
+  },
+  "notes": {
+   "unpaid_orders": 1,
+   "lost_webhooks": 0,
+   "buyers_waited_s": {
+    "requests": 225,
+    "median": 0.024,
+    "longer_than_1_s": 0,
+    "longest": 0.16
+   }
+  }
+ },
+ {
+  "scenario": "C4",
+  "strategy": "redis_lua",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.18,
+  "settled_after_s": 6.5,
+  "max_waiting_events": 12,
+  "sold": 51,
+  "paid_late_or_refunded": 5,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 12,
+   "POST checkout 201": 56,
+   "POST reservations 201": 80,
+   "POST reservations SOLD_OUT": 70
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "buyers_waited_s": {
+    "requests": 218,
+    "median": 0.02,
+    "longer_than_1_s": 0,
+    "longest": 0.27
+   }
+  }
+ },
+ {
+  "scenario": "C6",
+  "strategy": "redis_lua",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.13,
+  "settled_after_s": 6.6,
+  "max_waiting_events": 16,
+  "sold": 52,
+  "paid_late_or_refunded": 4,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 12,
+   "POST checkout 201": 56,
+   "POST reservations 201": 79,
+   "POST reservations SOLD_OUT": 71
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 18,
+   "buyers_waited_s": {
+    "requests": 218,
+    "median": 0.021,
+    "longer_than_1_s": 0,
+    "longest": 0.18
+   }
+  }
+ },
+ {
+  "scenario": "C6",
+  "strategy": "redis_lua",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.15,
+  "settled_after_s": 4.05,
+  "max_waiting_events": 17,
+  "sold": 52,
+  "paid_late_or_refunded": 2,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 12,
+   "POST checkout 201": 54,
+   "POST reservations 201": 77,
+   "POST reservations SOLD_OUT": 73
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 40,
+   "buyers_waited_s": {
+    "requests": 216,
+    "median": 0.018,
+    "longer_than_1_s": 0,
+    "longest": 0.16
+   }
+  }
+ },
+ {
+  "scenario": "C6",
+  "strategy": "redis_lua",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.23,
+  "settled_after_s": 6.49,
+  "max_waiting_events": 12,
+  "sold": 54,
+  "paid_late_or_refunded": 0,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 13,
+   "POST checkout 201": 54,
+   "POST reservations 201": 76,
+   "POST reservations SOLD_OUT": 74
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 59,
+   "buyers_waited_s": {
+    "requests": 217,
+    "median": 0.02,
+    "longer_than_1_s": 0,
+    "longest": 0.3
+   }
+  }
+ },
+ {
+  "scenario": "C4",
+  "strategy": "atomic",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.11,
+  "settled_after_s": 6.18,
+  "max_waiting_events": 1,
+  "sold": 51,
+  "paid_late_or_refunded": 5,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 15,
+   "POST checkout 201": 56,
+   "POST reservations 201": 84,
+   "POST reservations SOLD_OUT": 66
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "buyers_waited_s": {
+    "requests": 221,
+    "median": 0.016,
+    "longer_than_1_s": 0,
+    "longest": 0.08
+   }
+  }
+ },
+ {
+  "scenario": "C4",
+  "strategy": "atomic",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.09,
+  "settled_after_s": 6.13,
+  "max_waiting_events": 1,
+  "sold": 53,
+  "paid_late_or_refunded": 3,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 14,
+   "POST checkout 201": 56,
+   "POST reservations 201": 82,
+   "POST reservations SOLD_OUT": 68
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "buyers_waited_s": {
+    "requests": 220,
+    "median": 0.014,
+    "longer_than_1_s": 0,
+    "longest": 0.09
+   }
+  }
+ },
+ {
+  "scenario": "C4",
+  "strategy": "atomic",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.16,
+  "settled_after_s": 5.96,
+  "max_waiting_events": 1,
+  "sold": 57,
+  "paid_late_or_refunded": 0,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 14,
+   "POST checkout 201": 57,
+   "POST reservations 201": 82,
+   "POST reservations SOLD_OUT": 68
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "buyers_waited_s": {
+    "requests": 221,
+    "median": 0.014,
+    "longer_than_1_s": 0,
+    "longest": 0.15
+   }
+  }
+ },
+ {
+  "scenario": "C6",
+  "strategy": "atomic",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.18,
+  "settled_after_s": 0.96,
+  "max_waiting_events": 1,
+  "sold": 51,
+  "paid_late_or_refunded": 3,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 11,
+   "POST checkout 201": 54,
+   "POST checkout HOLD_EXPIRED": 1,
+   "POST reservations 201": 77,
+   "POST reservations SOLD_OUT": 73
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 16,
+   "buyers_waited_s": {
+    "requests": 216,
+    "median": 0.014,
+    "longer_than_1_s": 0,
+    "longest": 0.16
+   }
+  }
+ },
+ {
+  "scenario": "C6",
+  "strategy": "atomic",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.1,
+  "settled_after_s": 4.56,
+  "max_waiting_events": 1,
+  "sold": 52,
+  "paid_late_or_refunded": 9,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 16,
+   "POST checkout 201": 61,
+   "POST reservations 201": 89,
+   "POST reservations SOLD_OUT": 61
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 46,
+   "buyers_waited_s": {
+    "requests": 227,
+    "median": 0.015,
+    "longer_than_1_s": 0,
+    "longest": 0.1
+   }
+  }
+ },
+ {
+  "scenario": "C6",
+  "strategy": "atomic",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.14,
+  "settled_after_s": 4.31,
+  "max_waiting_events": 1,
+  "sold": 53,
+  "paid_late_or_refunded": 3,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 15,
+   "POST checkout 201": 56,
+   "POST reservations 201": 82,
+   "POST reservations SOLD_OUT": 68
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 65,
+   "buyers_waited_s": {
+    "requests": 221,
+    "median": 0.015,
+    "longer_than_1_s": 0,
+    "longest": 0.24
+   }
+  }
+ }
+]

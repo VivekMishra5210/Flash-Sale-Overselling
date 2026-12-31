@@ -2,6 +2,7 @@
 
     uv run python -m benchmark.burst [--requests 2000] [--duplicates 1] [--url ...]
                                    [--sale-id ...] [--expect-strategy NAME]
+                                   [--units N] [--strict]
 
 --duplicates N sends every request N times at once with the same Idempotency-Key, like clients that
 retry too eagerly. All copies must get the same answer.
@@ -10,24 +11,31 @@ Every number is counted from responses or read from the database afterwards. The
 pool size and race delay come from the server itself, not from this process's environment.
 
 Exits 0 if the result is what the strategy should produce (`naive` oversells, the others do not)
-and no request got two different answers, else 1.
+and no request got two different answers, else 1. 2: the burst could not start.
+
+--strict is for CI. No strategy is excused, and a server that refuses everybody does not pass.
+Exits 0 if all is well, 3 if an invariant is violated, 1 for every other finding. So a step can
+demand that `naive` fails, and fails for the right reason.
 """
 
 import argparse
 import asyncio
 import resource
 import sys
-import time
 import uuid
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import get_settings
+from app.db.session import create_engine, create_sessionmaker
+from app.observability.metrics import clock
 from app.schemas.admin import InvariantsResponse
 from app.services.idempotency import REPLAYED_HEADER
+from benchmark.sales import insert_sale
 from scripts.seed import DEMO_SALE_ID
 
 # The default in docker-compose.yml, used when ADMIN_TOKEN is not set on this side.
@@ -113,13 +121,37 @@ async def fire(
             for i in range(total)
         ]
         await asyncio.sleep(0)  # let every task reach the start line
-        began = time.perf_counter()
+        began = clock()
         start.set()
         answers = await asyncio.gather(*tasks)
-        elapsed_s = time.perf_counter() - began
+        elapsed_s = clock() - began
         return [answers[i::requests] for i in range(requests)], elapsed_s
     finally:
         await asyncio.gather(*(client.aclose() for client in clients))
+
+
+def strict_findings(
+    strategy: str, answers: Sequence[Sequence[Answer]], units: int, given_away: int
+) -> list[str]:
+    """What is wrong although no invariant is violated."""
+    found = []
+    # `optimistic` may give up under contention and say so; it then sells fewer.
+    gives_up = strategy == "optimistic"
+    allowed = {"409 RESERVATION_CONFLICT"} if gives_up else set()
+    unanswered = Counter(
+        copies[0].outcome
+        for copies in answers
+        if not any(copy.is_final or copy.outcome in allowed for copy in copies)
+    )
+    if unanswered:
+        found.append(f"requests without a final answer: {dict(unanswered)}")
+    conflicts = any(copy.outcome in allowed for copies in answers for copy in copies)
+    wanted = min(units, len(answers))
+    if given_away > wanted or (given_away < wanted and not conflicts):
+        found.append(f"{given_away} units were given away, not {wanted}")
+    if mixed := mixed_answers(answers):
+        found.append(f"{mixed} requests got two different answers")
+    return found
 
 
 def increase(before: int | None, after: int | None) -> str:
@@ -201,16 +233,30 @@ async def wait_until_drained(
 ) -> tuple[InvariantsResponse, float]:
     """With `redis_lua`, Postgres follows a little later. Wait for it, then check; return how long
     that took. Gives up after a while: the check then fails and shows what is missing."""
-    began = time.perf_counter()
+    began = clock()
     while True:
         report = await read_invariants(admin, sale_id)
-        waited_s = time.perf_counter() - began
+        waited_s = clock() - began
         if report.redis is None or report.redis.waiting_events == 0 or waited_s > DRAIN_TIMEOUT_S:
             return report, waited_s
         await asyncio.sleep(0.05)
 
 
+async def new_sale(units: int) -> uuid.UUID:
+    engine = create_engine(get_settings().database_url, pool_size=1)
+    try:
+        return await insert_sale(create_sessionmaker(engine, every_merchant=True), units=units)
+    finally:
+        await engine.dispose()
+
+
 async def run(args: argparse.Namespace) -> int:
+    if args.units is not None:
+        try:
+            args.sale_id = await new_sale(args.units)
+        except (OSError, SQLAlchemyError) as exc:
+            sys.stderr.write(f"could not create a sale: {exc}\nRun `make up migrate` first.\n")
+            return 2
     token = get_settings().admin_token
     admin_token = token.get_secret_value() if token else COMPOSE_ADMIN_TOKEN
     admin = httpx.AsyncClient(
@@ -239,6 +285,15 @@ async def run(args: argparse.Namespace) -> int:
     if after.redis is not None:
         sys.stdout.write(f"Postgres had everything {waited_s:.2f} s after the last response\n\n")
 
+    if args.strict:
+        if not after.ok:
+            sys.stdout.write("VERDICT: INVARIANT VIOLATED\n")
+            return 3
+        findings = strict_findings(
+            after.runtime.strategy, answers, after.snapshot.total_units, after.snapshot.reservations
+        )
+        sys.stdout.write(f"VERDICT: {'; '.join(findings) or 'correct'}\n")
+        return 1 if findings else 0
     if mixed := mixed_answers(answers):
         sys.stdout.write(f"VERDICT: IDEMPOTENCY VIOLATED for {mixed} requests\n")
         return 1
@@ -258,6 +313,8 @@ def main() -> int:
     parser.add_argument("--requests", type=int, default=2000)
     parser.add_argument("--duplicates", type=int, default=1, help="copies of each request")
     parser.add_argument("--expect-strategy", help="stop if the API runs a different strategy")
+    parser.add_argument("--units", type=int, help="use a new sale with so many units")
+    parser.add_argument("--strict", action="store_true", help="for CI, see above")
     args = parser.parse_args()
     raise_open_file_limit(args.requests * args.duplicates + 256)
     return asyncio.run(run(args))

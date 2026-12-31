@@ -1,0 +1,40 @@
+name: Quick start
+
+# Does the README work on a machine that has never seen this project? The commands are read out of
+# the README itself, so a forgotten step fails here.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - README.md
+      - .github/workflows/quickstart.yml
+
+permissions:
+  contents: read
+
+jobs:
+  readme:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # Instead of the README's `git clone`: it would fetch `main`, not the version under test.
+      - uses: actions/checkout@v7
+
+      # What the README asks for and the machine does not have.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.17"
+
+      - name: Run the commands of the README
+        run: |
+          sed -n '/<!-- quickstart:start -->/,/<!-- quickstart:end -->/p' README.md | grep -vE '^(<!--|```)' > /tmp/quickstart.sh
+          cat /tmp/quickstart.sh
+          test "$(grep -c '^make ' /tmp/quickstart.sh)" -ge 4
+          bash -eux /tmp/quickstart.sh
+
+      - name: The last sale breaks no rule
+        run: uv run python -m benchmark.invariant
+
+      - name: Logs, if something went wrong
+        if: failure()
+        run: docker compose --profile core logs --tail=200

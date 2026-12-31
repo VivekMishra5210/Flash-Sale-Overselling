@@ -10,7 +10,7 @@ know about the sale is read once per process, because none of it ever changes.
 import random
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -92,6 +92,13 @@ async def open_queues(session: AsyncSession) -> list[QueueRules]:
             )
         )
         return [_to_rules(row) for row in rows]
+
+
+async def buyers_waiting(redis: Redis, sale_ids: Sequence[uuid.UUID]) -> int:
+    async with redis.pipeline(transaction=False) as pipe:
+        for sale_id in sale_ids:
+            pipe.zcard(queue_keys(sale_id)[1])
+        return sum(await pipe.execute())
 
 
 def _keep_until(rules: QueueRules) -> int:

@@ -44,6 +44,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the report compares with the measured commit
 
       # setup-uv publishes no floating major tags (no "v10"), so pin an exact release.
       - uses: astral-sh/setup-uv@v10.4.2
@@ -63,8 +65,40 @@ jobs:
       - name: Type check
         run: uv run mypy
 
+      - name: Prometheus configuration and alert rules
+        run: make test-alerts
+
       - name: Migrations apply
         run: uv run alembic upgrade head
 
       - name: Tests
         run: uv run pytest
+
+      - name: The benchmark page says what its result file says
+        run: uv run python -m benchmark.report --check
+
+  # The real stack: 300 buyers, 20 units. The four correct strategies must pass, and `naive` must be
+  # caught with the exit code for "an invariant is violated". Times are printed, never judged.
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.17"
+          enable-cache: true
+
+      - name: Install dependencies (locked)
+        run: uv sync --locked
+
+      - name: Start the stack
+        run: make up migrate
+
+      - name: Correct strategies pass, naive is caught
+        run: make proof
+
+      - name: Logs, if something went wrong
+        if: failure()
+        run: docker compose --profile core logs --tail=200

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError, Rejection, sale_not_found
 from app.db.merchant import all_merchants, one_merchant
 from app.db.models import Reservation, ReservationStatus, Sale, SaleStatus
+from app.observability.metrics import LEASE_SECONDS, RESERVATIONS, count_reserve, timed
 from app.schemas.reservations import ReservationResponse
 from app.services import idempotency
 from app.services.waiting_room import WaitingRoom, admission_required
@@ -46,6 +47,32 @@ async def create_reservation(
     idempotency_key: str,
     waiting_room: WaitingRoom | None = None,
     admission_token: str | None = None,
+) -> CreatedReservation:
+    with count_reserve():
+        created = await _create(
+            session,
+            strategy,
+            sale_id=sale_id,
+            customer_id=customer_id,
+            quantity=quantity,
+            idempotency_key=idempotency_key,
+            waiting_room=waiting_room,
+            admission_token=admission_token,
+        )
+    RESERVATIONS.labels("REPLAYED" if created.replayed else "HELD").inc()
+    return created
+
+
+async def _create(
+    session: AsyncSession,
+    strategy: InventoryStrategy,
+    *,
+    sale_id: uuid.UUID,
+    customer_id: str,
+    quantity: int,
+    idempotency_key: str,
+    waiting_room: WaitingRoom | None,
+    admission_token: str | None,
 ) -> CreatedReservation:
     admitted_until = None
     if waiting_room is not None:
@@ -149,13 +176,14 @@ async def _reserve_in_redis(
         return _created(await _stored_or_raise(session, request, unavailable))
 
     # Transaction 1: the lease. For most buyers the answer is already certain and is stored here.
-    lease = await idempotency.acquire_lease(
-        session,
-        request,
-        reservation_id=uuid.uuid4(),
-        known_rejection=_sold_out() if sold_out else None,
-        refuse_new=not_admitted,
-    )
+    with timed(LEASE_SECONDS.labels("acquire")):
+        lease = await idempotency.acquire_lease(
+            session,
+            request,
+            reservation_id=uuid.uuid4(),
+            known_rejection=_sold_out() if sold_out else None,
+            refuse_new=not_admitted,
+        )
     if isinstance(lease, idempotency.Outcome):
         return _created(lease)
     assert lease.reservation_id is not None
@@ -187,8 +215,9 @@ async def _reserve_in_redis(
             return _answer(command, result)
 
         # Transaction 2: the stored answer, if the lease is still ours.
-        async with session.begin():
-            outcome = await idempotency.complete_lease(session, lease, 201, answer)
+        with timed(LEASE_SECONDS.labels("complete")):
+            async with session.begin():
+                outcome = await idempotency.complete_lease(session, lease, 201, answer)
     except Exception:
         await idempotency.expire_lease(session, lease)
         raise

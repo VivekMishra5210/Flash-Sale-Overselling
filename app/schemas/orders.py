@@ -20,5 +20,4 @@ class CheckoutResponse(OrderResponse):
 
     provider: str
     provider_order_id: str
-    provider_key: str | None  # public; identifies the merchant in the provider's checkout
     expires_at: datetime  # of the hold: pay before this

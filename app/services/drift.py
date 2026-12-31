@@ -36,6 +36,7 @@ from app.db.models import (
     SaleStatus,
     StreamPosition,
 )
+from app.observability.metrics import DRIFT
 from app.services.stream import MOVES, lock_persister
 from app.strategies.redis_stock import (
     Counters,
@@ -405,6 +406,7 @@ async def report(
         ).one_or_none()
         if last is not None and tuple(last) == (drift.kind, action, drift.details):
             return
+    DRIFT.labels(drift.kind, action).inc()
     tenant_id = select(Sale.tenant_id).where(Sale.id == sale_id).scalar_subquery()
     await session.execute(
         insert(DriftReport).values(

@@ -34,7 +34,7 @@ from app.strategies.base import InventoryStrategy
 logger = structlog.stdlib.get_logger(__name__)
 
 CURRENCY = "INR"
-# Razorpay's minimum: https://razorpay.com/docs/api/orders/create/
+# Payment gateways have a smallest amount; one rupee is a common one.
 MIN_AMOUNT_PAISE = 100
 
 
@@ -218,7 +218,7 @@ async def _find_or_create_order(
             ).where(Order.reservation_id == reservation_id)
         )
     ).one()
-    if row.provider != provider.name:  # PAYMENT_PROVIDER was changed while the hold was open
+    if row.provider != provider.name:  # the provider was changed while the hold was open
         raise _provider_unavailable()
     return _OpenOrder(*row)
 
@@ -278,7 +278,6 @@ async def _finish(
         status=row.status,
         provider=order.provider,
         provider_order_id=row.provider_order_id,
-        provider_key=provider.public_key,
         expires_at=hold.expires_at,
     )
 

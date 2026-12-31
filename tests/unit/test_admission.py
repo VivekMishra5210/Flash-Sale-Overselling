@@ -161,7 +161,7 @@ async def test_the_api_does_not_start_without_a_usable_secret(
 
 
 def test_errors_about_settings_do_not_show_them(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("ADMISSION_SECRET", "RAZORPAY_KEY_SECRET", "DATABASE_URL"):
+    for name in ("ADMISSION_SECRET", "MOCK_WEBHOOK_SECRET", "DATABASE_URL"):
         monkeypatch.setenv(name, "do-not-show-me")
     with pytest.raises(ValidationError) as error:
         Settings(_env_file=None)

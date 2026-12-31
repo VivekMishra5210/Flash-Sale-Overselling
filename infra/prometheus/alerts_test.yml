@@ -1,0 +1,98 @@
+# Every alert once with trouble, and all of them together while everything is well.
+rule_files: [alerts.yml]
+evaluation_interval: 2s
+
+tests:
+  - name: all is well, so nothing fires
+    interval: 2s
+    input_series:
+      - {series: 'up{job="api", instance="a"}', values: "1x200"}
+      - {series: 'up{job="worker", instance="w"}', values: "1x200"}
+      - {series: "flashguard_oversold_units", values: "0x200"}
+      - {series: "flashguard_orders_need_review", values: "0x200"}
+      - {series: "flashguard_refunds_last_day", values: "0x200"}
+      - {series: "flashguard_stream_lag_seconds", values: "0 1 0 2 0 1 0x194"}
+      # Repaired drift is no reason to wake anybody.
+      - {series: 'flashguard_inventory_drift_total{kind="COUNTERS", action="REPORTED"}', values: "0x200"}
+      - {series: 'flashguard_inventory_drift_total{kind="COUNTERS", action="REPAIRED"}', values: "0x50 1x149"}
+      # 16 of 20 connections in use: 80%.
+      - {series: 'flashguard_db_pool_busy_seconds_total{job="api", instance="a"}', values: "0+32x200"}
+      - {series: 'flashguard_db_pool_size{job="api", instance="a"}', values: "20x200"}
+      # A loop that runs once a minute, 100 s after its last round.
+      - {series: 'flashguard_worker_last_success_timestamp_seconds{loop="delete_old_keys"}', values: "300x200"}
+      - {series: 'flashguard_worker_interval_seconds{loop="delete_old_keys"}', values: "60x200"}
+    alert_rule_test: &nothing
+      - {eval_time: 400s, alertname: Oversold, exp_alerts: []}
+      - {eval_time: 400s, alertname: DriftNotRepaired, exp_alerts: []}
+      - {eval_time: 400s, alertname: PoolAlmostFull, exp_alerts: []}
+      - {eval_time: 400s, alertname: ContainerDown, exp_alerts: []}
+      - {eval_time: 400s, alertname: NoApi, exp_alerts: []}
+      - {eval_time: 400s, alertname: WorkerStuck, exp_alerts: []}
+      - {eval_time: 400s, alertname: StreamBacklogGrows, exp_alerts: []}
+      - {eval_time: 400s, alertname: OrdersNeedReview, exp_alerts: []}
+      - {eval_time: 400s, alertname: NewRefunds, exp_alerts: []}
+
+  - name: the shop is on fire
+    interval: 2s
+    input_series:
+      - {series: "flashguard_oversold_units", values: "0x10 3x190"}
+      - {series: "flashguard_orders_need_review", values: "2x200"}
+      - {series: "flashguard_refunds_last_day", values: "1x200"}
+      - {series: "flashguard_stream_lag_seconds", values: "0+2x200"}
+      - {series: 'flashguard_inventory_drift_total{kind="OVERSOLD", action="REPORTED"}', values: "0x10 1x190"}
+      - {series: 'flashguard_db_pool_busy_seconds_total{job="api", instance="a"}', values: "0+40x200"}
+      - {series: 'flashguard_db_pool_size{job="api", instance="a"}', values: "20x200"}
+      - {series: 'up{job="worker", instance="w", worker="admitter"}', values: "1x10 0x190"}
+      - {series: 'flashguard_worker_last_success_timestamp_seconds{worker="admitter", loop="tick"}', values: "0x200"}
+      - {series: 'flashguard_worker_interval_seconds{worker="admitter", loop="tick"}', values: "1x200"}
+    alert_rule_test:
+      - eval_time: 24s
+        alertname: Oversold
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "3 units more are promised than exist"}
+      - eval_time: 24s
+        alertname: DriftNotRepaired
+        exp_alerts:
+          - exp_labels: {severity: critical, kind: OVERSOLD}
+            exp_annotations: {summary: "The reconciler found OVERSOLD and could not repair it"}
+      # Full for less than a minute: a burst, not a problem.
+      - {eval_time: 40s, alertname: PoolAlmostFull, exp_alerts: []}
+      - eval_time: 100s
+        alertname: PoolAlmostFull
+        exp_alerts:
+          - exp_labels: {severity: warning, job: api, instance: a}
+            exp_annotations: {summary: "a uses 100% of its Postgres connections"}
+      # An update restarts containers; that takes less than 30 s.
+      - {eval_time: 40s, alertname: ContainerDown, exp_alerts: []}
+      - eval_time: 60s
+        alertname: ContainerDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: worker, instance: w, worker: admitter}
+            exp_annotations: {summary: "w does not answer"}
+      - eval_time: 60s
+        alertname: NoApi
+        exp_alerts:
+          - exp_labels: {severity: critical, job: api}
+            exp_annotations: {summary: "No API container is running"}
+      - {eval_time: 30s, alertname: WorkerStuck, exp_alerts: []}
+      - eval_time: 34s
+        alertname: WorkerStuck
+        exp_alerts:
+          - exp_labels: {severity: critical, worker: admitter, loop: tick}
+            exp_annotations: {summary: "admitter (tick) has not finished a round for 34s"}
+      - eval_time: 100s
+        alertname: StreamBacklogGrows
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Postgres is falling further and further behind Redis"}
+      - eval_time: 10s
+        alertname: OrdersNeedReview
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "2 orders need a person (orders.review_reason)"}
+      - eval_time: 10s
+        alertname: NewRefunds
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "1 payments of the last 24 h must be refunded"}

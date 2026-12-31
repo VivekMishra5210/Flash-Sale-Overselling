@@ -1,0 +1,102 @@
+[
+ {
+  "scenario": "C3k",
+  "strategy": "atomic",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.25,
+  "settled_after_s": 0.25,
+  "max_waiting_events": 0,
+  "sold": 52,
+  "paid_late_or_refunded": 0,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 11,
+   "POST checkout 201": 52,
+   "POST reservations 201": 71,
+   "POST reservations SOLD_OUT": 79
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "nginx": {
+    "requests_that_met_the_dead_container": 3,
+    "last_one_after_s": 0.3
+   },
+   "buyers_waited_s": {
+    "requests": 213,
+    "median": 0.011,
+    "longer_than_1_s": 0,
+    "longest": 0.04
+   }
+  }
+ },
+ {
+  "scenario": "C3s",
+  "strategy": "atomic",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.25,
+  "settled_after_s": 0.25,
+  "max_waiting_events": 0,
+  "sold": 52,
+  "paid_late_or_refunded": 0,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 11,
+   "POST checkout 201": 52,
+   "POST reservations 201": 71,
+   "POST reservations SOLD_OUT": 79
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "nginx": {
+    "requests_that_met_the_dead_container": 3,
+    "last_one_after_s": 3.2
+   },
+   "buyers_waited_s": {
+    "requests": 213,
+    "median": 0.011,
+    "longer_than_1_s": 0,
+    "longest": 0.05
+   }
+  }
+ },
+ {
+  "scenario": "C3f",
+  "strategy": "atomic",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.26,
+  "settled_after_s": 0.07,
+  "max_waiting_events": 0,
+  "sold": 52,
+  "paid_late_or_refunded": 0,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 11,
+   "POST checkout 201": 52,
+   "POST checkout NO_ANSWER": 1,
+   "POST reservations 201": 71,
+   "POST reservations SOLD_OUT": 79
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "nginx": {
+    "requests_that_met_the_dead_container": 2,
+    "last_one_after_s": 35.3
+   },
+   "buyers_waited_s": {
+    "requests": 213,
+    "median": 0.011,
+    "longer_than_1_s": 1,
+    "longest": 35.23
+   }
+  }
+ }
+]

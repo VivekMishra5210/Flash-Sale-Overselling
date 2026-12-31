@@ -16,6 +16,7 @@ import json
 import statistics
 import subprocess
 import sys
+import time
 import uuid
 from collections import Counter
 from collections.abc import Iterator
@@ -38,11 +39,20 @@ from benchmark.sales import insert_sale
 
 BUYERS = 2000
 FURTHER = ("api_b", "api_c")
+# Not one that Docker picks: those are in the range of the client's own ports, and one that
+# thousands of closed connections still occupy cannot be opened.
+CEILING_PORT = 18090
 SERVICES = ("nginx", "postgres", "redis")
+# Run inside a container with `docker exec` because the port is not published.
+READ_METRICS = (
+    "import urllib.request as u;print(u.urlopen('http://127.0.0.1:9100/metrics').read().decode())"
+)
 CONSTANT_ANSWER = """
-events { worker_connections 4096; }
-http { access_log off; server { listen 8080 backlog=4096; location / {
-  default_type application/problem+json; return 409 '{"code":"SOLD_OUT"}'; } } }
+worker_processes 4;
+worker_rlimit_nofile 40000;
+events { worker_connections 16384; }
+http { access_log off; keepalive_requests 1000000; server { listen 8080 backlog=4096; location / {
+  default_type application/problem+json; return ANSWER; } } }
 """
 
 
@@ -87,6 +97,8 @@ class Stand:
                 await until_ready(url)
             self.running = containers
             await asyncio.sleep(3)
+        if containers == 3:
+            await until_nginx_uses_all(self.stack)
 
     async def measure(self, units: int, processes: int, through: str = "nginx") -> Run:
         strategy, _ = self.strategy
@@ -158,8 +170,36 @@ async def until_ready(url: str) -> None:
     raise RuntimeError(f"{url} does not start")
 
 
+async def until_nginx_uses_all(stack: ChaosStack) -> None:
+    """Three containers that are ready are not yet three that nginx sends requests to: after a
+    failed lookup it goes on with old addresses. Without this check such a run would count."""
+
+    def answered(name: str) -> float:
+        text = stack.run_in(name, "python", "-c", READ_METRICS)
+        return sum(
+            float(line.rpartition(" ")[2])
+            for line in text.splitlines()
+            if line.startswith("flashguard_http_request_seconds_count")
+        )
+
+    names = ("api", *FURTHER)
+    for _ in range(30):
+        before = [await asyncio.to_thread(answered, name) for name in names]
+        async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+            answers = await asyncio.gather(
+                *(client.get(f"{NGINX}/healthz") for _ in range(60)), return_exceptions=True
+            )
+        after = [await asyncio.to_thread(answered, name) for name in names]
+        good = all(isinstance(one, httpx.Response) and one.is_success for one in answers)
+        # An even share is 20. More than a few, because Docker's health checks count as well.
+        if good and all(new - old >= 10 for old, new in zip(before, after, strict=True)):
+            return
+        await asyncio.sleep(1)
+    raise RuntimeError("nginx does not send requests to all three containers")
+
+
 @contextmanager
-def constant_answer() -> Iterator[str]:
+def constant_answer(answer: str = '409 \'{"code":"SOLD_OUT"}\'') -> Iterator[str]:
     """An nginx that does nothing. What the client reaches here is all it can ever reach."""
     name = f"flashguard-ceiling-{uuid.uuid4().hex[:8]}"
 
@@ -167,13 +207,24 @@ def constant_answer() -> Iterator[str]:
         done = subprocess.run(["docker", *arguments], capture_output=True, text=True, check=True)
         return done.stdout.strip()
 
-    script = (
-        f"cat > /etc/nginx/nginx.conf <<'END'\n{CONSTANT_ANSWER}END\nexec nginx -g 'daemon off;'"
-    )
-    docker("run", "-d", "--name", name, "-p", "127.0.0.1::8080", "nginx:1.30-alpine",
+    # One that a killed benchmark has left behind would still hold the port.
+    if left := docker("ps", "-aq", "--filter", "name=^flashguard-ceiling-[0-9a-f]{8}$").split():
+        docker("rm", "-f", *left)
+    config = CONSTANT_ANSWER.replace("ANSWER", answer)
+    script = f"cat > /etc/nginx/nginx.conf <<'END'\n{config}END\nexec nginx -g 'daemon off;'"
+    docker("run", "-d", "--name", name, "-p", f"127.0.0.1:{CEILING_PORT}:8080", "nginx:1.30-alpine",
            "sh", "-c", script)  # fmt: skip
     try:
-        yield f"http://127.0.0.1:{docker('port', name, '8080').rsplit(':', 1)[1]}"
+        url = f"http://127.0.0.1:{CEILING_PORT}"
+        for _ in range(100):
+            try:
+                httpx.get(url, trust_env=False)
+                break
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError("the server with the constant answer does not start")
+        yield url
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
 

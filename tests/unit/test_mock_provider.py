@@ -123,6 +123,7 @@ def test_signature_covers_the_raw_body() -> None:
         (signed(body), body.replace(b"500", b"100")),
         (signed(body), same_json),  # equal once parsed, but not what was signed
         (signed(body, "other secret"), body),
+        (signed(body, ""), body),
         ({"X-Mock-Event-Id": "evt_1"}, body),
         ({"X-Mock-Event-Id": "evt_1", "X-Mock-Signature": "é"}, body),
     ):
@@ -149,10 +150,80 @@ def test_personal_data_is_removed_at_every_level() -> None:
     assert without_personal_data(payload) == {"id": 1, "payment": [{"bank": "B"}]}
 
 
+def test_payments_without_an_order_are_ignored() -> None:
+    """Our checkout always creates an order first, so this is not about us (D39)."""
+    body = webhook(order_id=None)
+    assert answering(lambda _: NotImplemented).parse_webhook(signed(body), body) is None
+
+
 def test_mock_payments_are_refused_in_production() -> None:
-    prod = Settings(environment="prod", payment_provider="mock")  # fine for a worker
+    prod = Settings(environment="prod")  # fine for a worker that asks no provider
     with pytest.raises(ValueError, match="not allowed"):
         create_provider(prod)
+
+
+@pytest.mark.parametrize("secret", ["", "  "])
+def test_an_empty_webhook_secret_stops_the_app(secret: str) -> None:
+    """Anybody could sign with it."""
+    settings = Settings(environment="test", mock_webhook_secret=SecretStr(secret))
+    with pytest.raises(ValueError, match="MOCK_WEBHOOK_SECRET"):
+        create_provider(settings)
+
+
+def test_settings_hide_the_webhook_secret() -> None:
+    assert SECRET not in repr(Settings(mock_webhook_secret=SecretStr(SECRET)))
+
+
+@pytest.mark.parametrize("status", [400, 401, 500])
+async def test_failures_never_repeat_what_the_provider_said(status: int) -> None:
+    async def refuse(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"error": "something-private"})
+
+    with pytest.raises(PaymentProviderError, match=str(status)) as failure:
+        await answering(refuse).create_order(ORDER_ID, 500, "INR")
+    assert "something-private" not in str(failure.value)
+
+
+def paid(**changes: Any) -> dict[str, Any]:
+    """One payment in the answer to "was this order paid?"."""
+    payment = {"id": "pay_1", "order_id": "order_1", "amount": 500, "currency": "INR"}
+    return payment | {"status": "captured", "email": "buyer@example.com"} | changes
+
+
+async def test_only_captured_payments_count_as_paid() -> None:
+    async def answer(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("GET", "/orders/order_1/payments")
+        others = [
+            paid(id=f"pay_{status}", status=status)
+            for status in ("created", "authorized", "failed", "refunded")
+        ]
+        return httpx.Response(200, json=[*others, paid()])
+
+    [event] = await answering(answer).captured_payments("order_1")
+    assert (event.event_id, event.kind) == ("asked:pay_1", EventKind.CAPTURED)
+    assert (event.payment_id, event.provider_order_id) == ("pay_1", "order_1")
+    assert (event.amount_paise, event.currency) == (500, "INR")
+    assert "buyer" not in json.dumps(event.payload)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(404, json=[]),
+        httpx.Response(500),
+        httpx.Response(200, content=b"<html>"),
+        httpx.Response(200, json={}),
+        httpx.Response(200, json=[paid(order_id="order_of_somebody_else")]),
+        httpx.Response(200, json=[paid(order_id=None)]),
+        httpx.Response(200, json=[paid(amount=1.5)]),
+    ],
+)
+async def test_an_answer_that_cannot_be_trusted_is_no_answer(response: httpx.Response) -> None:
+    async def answer(_: httpx.Request) -> httpx.Response:
+        return response
+
+    with pytest.raises(PaymentProviderError):
+        await answering(answer).captured_payments("order_1")
 
 
 async def test_mock_service_sends_signed_webhooks_until_accepted() -> None:

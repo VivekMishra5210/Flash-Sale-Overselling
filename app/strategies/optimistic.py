@@ -19,6 +19,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Inventory
+from app.observability.metrics import RETRIES, VERSION_CONFLICTS
 from app.strategies.base import (
     Conflict,
     ContentionStats,
@@ -92,7 +93,9 @@ class OptimisticStrategy(PostgresStrategy):
 
             await savepoint.rollback()  # releases the row lock; must come before the pause
             self._stats.conflicts += 1
+            VERSION_CONFLICTS.inc()
             if attempt < self._max_attempts:
                 await self._sleep(backoff_s(attempt, self._backoff_ms))
                 self._stats.retries += 1
+                RETRIES.inc()
         return Conflict()

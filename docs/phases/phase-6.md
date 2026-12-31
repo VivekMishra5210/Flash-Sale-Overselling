@@ -44,7 +44,7 @@ Because Redis always goes first, "Postgres committed, Redis not told" cannot hap
 | Late payment | New reservation sold, order unpaid | The same. The new reservation's id is derived from the order id, and reserving + selling is one script, so a repeat finds the same one |
 
 While a payment waits for redelivery the unit cannot be sold to anyone else: the failure is "one unit too few on sale for a while", never an
-oversell. Phase 5 already relies on redelivery for every failed webhook. If the provider gives up (Razorpay: after 24 h), the unit stays
+oversell. Phase 5 already relies on redelivery for every failed webhook. If the provider gives up (some do after a day), the unit stays
 `SOLD` without a paid order; I2 shows it, and Phase 7 repairs it.
 
 One change this needs: a late payment must first ask Redis whether its order already has units, and only then whether the sale is over.
@@ -319,7 +319,7 @@ paid, 10 to refund, 5 unpaid. All 30 units sold, no payment lost, all invariants
 **One commit broke your rule.** `9de11f1` (step 62) was committed although 1 of 327 tests ended in an error: I read the end of the output and missed the exit code. The cause was the
 test setup (a Redis database number that does not exist), not the product. `61a`, the next commit, fixes it. Since then a script commits only when everything passed.
 
-**Not tested:** a power cut, a full disk, several API containers behind nginx, Redis losing its data during a sale (it stops with `503`; the repair is Phase 7), and Razorpay.
+**Not tested:** a power cut, a full disk, several API containers behind nginx, Redis losing its data during a sale (it stops with `503`; the repair is Phase 7), and a real payment gateway.
 
 ## Commits
 On branch `phase-6-redis-lua`, merged with PR #7.
@@ -352,7 +352,6 @@ After `make seed` alone the demo sale has no stock in Redis and answers `503`; t
 - **Decided 2026-12-25 (D50):** the idempotency lease stays in Postgres; to be revisited with the Phase 9 measurements.
 - Phase 7: rebuild Redis after data loss; find payments whose webhook never comes again; then choose `appendfsync` for good.
 - If Redis loses a sale's keys between warming and start, the sale answers `503` until an admin reset.
-- The manual Razorpay run from Phase 5. It must be done before Phase 9 (D51).
 
 ## Pull request
 Title: `Phase 6: redis_lua strategy`

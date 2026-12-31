@@ -210,7 +210,7 @@ async def test_only_authentic_webhooks_of_the_configured_provider(
 ) -> None:
     order = await ordered(shop, await make_sale())
     assert await send_webhook(shop, order, secret="wrong") == 401
-    assert await send_webhook(shop, order, provider="razorpay") == 404
+    assert await send_webhook(shop, order, provider="other") == 404
     assert await send_webhook(shop, order, currency="RUPEES") == 400
     assert await send_webhook(shop, order, "authorized") == 204  # not used, so ignored
     untouched = OrderState("PENDING_PAYMENT", "HELD", [], [], [])

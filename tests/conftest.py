@@ -110,7 +110,6 @@ def settings(test_database_url: str) -> Settings:
         db_pool_size=20,
         inventory_strategy="naive",
         naive_race_delay_ms=0,
-        payment_provider="mock",  # tests never call Razorpay
         admin_token=SecretStr(ADMIN_TOKEN),
     )
 

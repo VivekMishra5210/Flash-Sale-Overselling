@@ -12,7 +12,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 StrategyName = Literal["naive", "local_lock", "pessimistic", "atomic", "optimistic", "redis_lua"]
 Environment = Literal["dev", "test", "ci", "prod"]
-ProviderName = Literal["mock", "razorpay"]
 
 
 class Settings(BaseSettings):
@@ -64,9 +63,8 @@ class Settings(BaseSettings):
     idempotency_retention_hours: int = Field(default=24, ge=1)
     idempotency_cleanup_interval_ms: int = Field(default=60_000, ge=10, le=3_600_000)
 
-    # Payments. Only the configured provider's webhook route accepts anything.
-    payment_provider: ProviderName = "mock"
-    # Per call; there are two attempts. Together they must stay far below the 30 s lease.
+    # Payments run against the mock gateway only (app/services/payments/factory.py).
+    # Time limit per call; there are two attempts. Together they must stay far below the 30 s lease.
     payment_timeout_s: float = Field(default=5, gt=0, le=10)
     # The reconciler asks the provider about unpaid orders whose hold has ended: how old the order
     # must be, and how often it looks for such orders. Between two questions about one order the
@@ -76,19 +74,18 @@ class Settings(BaseSettings):
     mock_payment_url: str = "http://localhost:8001"
     mock_webhook_secret: SecretStr = SecretStr("dev-mock-webhook-secret")
 
-    # All three are required when PAYMENT_PROVIDER=razorpay. The key id is public: the buyer's
-    # browser needs it. The webhook secret is only given to the api, the key secret also to the
-    # reconciler.
-    razorpay_key_id: str = ""
-    razorpay_key_secret: SecretStr = SecretStr("")
-    razorpay_webhook_secret: SecretStr = SecretStr("")
-
     # Waiting rooms (ADR-0007). On: the API needs `admission_secret`, at least 32 bytes, the same in
     # every container, and does not start without it. There is no default on purpose.
     waiting_rooms: bool = False
     admission_secret: SecretStr = SecretStr("")
     # Buyers waiting per sale. Made-up customer ids must not fill the Redis that holds the stock.
     queue_max_waiting: int = Field(default=100_000, ge=1, le=1_000_000)
+
+    # Where this process serves its metrics; 0 = nowhere. Not the port of the API: buyers must not
+    # read them (app/observability/metrics.py).
+    metrics_port: int = Field(default=0, ge=0, le=65535)
+    # The reconciler reports what is true for the whole system, this often.
+    metrics_interval_ms: int = Field(default=2000, ge=100, le=60_000)
 
     # Unset or empty = the /admin routes do not exist.
     admin_token: SecretStr | None = None

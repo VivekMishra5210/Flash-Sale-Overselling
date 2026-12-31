@@ -1,6 +1,6 @@
 # Phase 8 — Merchants, rate limits, waiting room, three containers
 
-Status: **built 2026-12-25, waiting for the owner's review.** The report starts at "Report" below; before it is the approved plan. Branch `phase-8-scale-waiting-room`.
+Status: **complete: merged into `main` (PR #9), CI green (confirmed 2026-12-26).** The report starts at "Report" below; before it is the approved plan. Branch `phase-8-scale-waiting-room`.
 Source: `docs/plan.md` §8.6, §8.7, §9, §11 Phase 8, §12.2; decisions D6, D11, D25, D50. External facts were read in the official docs on 2026-12-25 and
 are linked where used. "Tried" means a throwaway experiment on this laptop, not project code.
 
@@ -277,7 +277,7 @@ I recommend yes to all eight.
 - M1 to M4 are recorded, each with its client check.
 
 ## Not in this phase
-Verified customers · limits per address · protection between merchants during a sale without a waiting room · Prometheus, Grafana, Locust, `docs/benchmarks.md` (9) · the manual Razorpay run (you, **before Phase 9**).
+Verified customers · limits per address · protection between merchants during a sale without a waiting room · Prometheus, Grafana, Locust, `docs/benchmarks.md` (9).
 
 ## What you should be able to explain
 1. Why the same customer always gets the same "random" place, and what that has to do with a lost Redis.
@@ -334,6 +334,7 @@ None of them weakens an invariant or goes beyond `docs/plan.md`.
 ## Found while building
 - **The clock of this laptop jumps.** Every 30 s the wall clock moved about 1.35 s forward, because WSL's monotonic clock runs too slowly. One admitter test failed under load because of it. The product is
   not affected: one clock decides, and a jump admits at most one second's worth. **All durations measured on this laptop are about 4% too short**, earlier phases probably too. Comparisons hold.
+  *Added 2026-12-26: the error is not constant. Measured again, it was 9.3%, so these numbers cannot be corrected afterwards. Phase 9 measures again with a clock that is right.*
 - **nginx gives a `504` without a second try** if a container's name disappears while a request is connecting to it. The connect timeout is therefore 0.3 s.
 - One of my own chaos checks was wrong (admissions after a wipe). The product was right.
 
@@ -444,7 +445,6 @@ For waiting rooms, first put `WAITING_ROOMS=on` and a secret into `.env` (the co
 | this one | 89a - correct two statements in the phase report |
 
 ## Open
-- **The manual Razorpay run, before Phase 9 (D51).**
 - For Phase 9: D50 (the lease in Postgres) with these numbers; a metric for requests that meet a dead container; whether nginx should wait less than 35 s.
 
 ## Pull request

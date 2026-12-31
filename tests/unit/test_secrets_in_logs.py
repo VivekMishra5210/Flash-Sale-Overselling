@@ -1,4 +1,5 @@
-"""Provider keys must never reach a log, whatever fails and however much is logged."""
+"""Secrets must never reach a log, whatever fails and however much is logged. The formatter could
+add the local variables of every frame of an exception; here such a frame holds a secret."""
 
 import uuid
 
@@ -11,9 +12,13 @@ from app.config import Settings
 from app.core.logging import configure_logging
 from app.services.payments.base import InvalidSignature, PaymentProviderError
 from app.services.payments.factory import create_provider
-from app.services.payments.razorpay import API_URL, RazorpayProvider
+from app.services.payments.mock import MockProvider
 
-SECRET, WEBHOOK_SECRET = "key-secret-7f3a", "webhook-secret-91bc"
+SECRET, WEBHOOK_SECRET = "gateway-secret-7f3a", "webhook-secret-91bc"
+
+
+def fail_with_a_secret_at_hand(secret: str) -> None:
+    raise ValueError(f"refused after {len(secret)} characters")
 
 
 @pytest.mark.parametrize("json_logs", [True, False])
@@ -23,27 +28,23 @@ async def test_failures_at_debug_level_do_not_reveal_secrets(
     configure_logging("DEBUG", json_logs)
     logger = structlog.stdlib.get_logger("test")
     try:
-        with pytest.raises(ValueError) as refused:  # its frame has both secrets as variables
-            create_provider(
-                Settings(
-                    environment="test",
-                    payment_provider="razorpay",
-                    razorpay_key_id="rzp_live_x",
-                    razorpay_key_secret=SecretStr(SECRET),
-                    razorpay_webhook_secret=SecretStr(WEBHOOK_SECRET),
-                )
-            )
+        with pytest.raises(ValueError) as refused:
+            fail_with_a_secret_at_hand(SECRET)
         logger.error("tick_failed", exc_info=refused.value)
+
+        with pytest.raises(ValueError) as unsafe:
+            create_provider(
+                Settings(environment="prod", mock_webhook_secret=SecretStr(WEBHOOK_SECRET))
+            )
+        logger.error("tick_failed", exc_info=unsafe.value)
 
         def fail(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("down", request=request)
 
-        provider = RazorpayProvider(
-            httpx.AsyncClient(base_url=API_URL, transport=httpx.MockTransport(fail)),
+        provider = MockProvider(
+            httpx.AsyncClient(base_url="http://provider", transport=httpx.MockTransport(fail)),
             1,
-            key_id="rzp_test_x",
-            key_secret=SECRET,
-            webhook_secret=WEBHOOK_SECRET,
+            WEBHOOK_SECRET,
         )
         with pytest.raises(PaymentProviderError) as down:
             await provider.create_order(uuid.uuid4(), 100, "INR")
@@ -55,6 +56,6 @@ async def test_failures_at_debug_level_do_not_reveal_secrets(
         configure_logging("INFO", True)
     out, err = capfd.readouterr()
     logged = out + err
-    assert logged.count("tick_failed") == 3
+    assert logged.count("tick_failed") == 4
     for secret in (SECRET, WEBHOOK_SECRET):
         assert secret not in logged

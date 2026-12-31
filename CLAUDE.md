@@ -10,8 +10,8 @@ duplicate payment webhooks, and Redis/worker crashes. Pluggable inventory strate
 run behind one interface so the same load test compares them. The owner builds it to learn and to defend it in interviews.
 
 ## 2. Current status
-- **Current phase:** Phase 8 (merchant separation, rate limits, waiting room, three containers), branch `phase-8-scale-waiting-room`: built
-  2026-12-25, waiting for the owner's review. Report: `docs/phases/phase-8.md`.
+- **Current phase:** Phase 9 (observability, benchmarks, documentation), branch `phase-9-benchmarks-docs`: **built 2026-12-28**, waiting for the owner's review and merge (merge commit, not squash: the result files name commits).
+  Plan and report: `docs/phases/phase-9.md`.
 - **Completed phases:** Phase 0 (Foundation): merged into `main`, CI green (confirmed 2026-12-18).
   Phase 1 (Domain model + naive strategy): merged into `main` (PR #2), CI green (confirmed 2026-12-20).
   Phase 2 (Correct DB strategies + concurrency tests): merged into `main` (PR #3), CI green (confirmed 2026-12-20).
@@ -20,14 +20,14 @@ run behind one interface so the same load test compares them. The owner builds i
   Phase 5 (Orders + payments): merged into `main` (PR #6), CI green (confirmed 2026-12-24).
   Phase 6 (Redis + Lua strategy): merged into `main` (PR #7), CI green (confirmed 2026-12-25). Core tier complete.
   Phase 7 (Outbox relay, reconciliation, chaos): merged into `main` (PR #8), CI green (confirmed 2026-12-25).
-- **Still open from Phase 5:** the manual Razorpay test-mode run, by the owner (steps in `docs/phases/phase-5.md`, now with 7b). **Must be done before Phase 9** (D51).
-- **Next step:** the owner reviews and merges Phase 8 and does the manual Razorpay run. Then a plan for Phase 9.
+  Phase 8 (Merchant separation, rate limits, waiting room, three containers): merged into `main` (PR #9), CI green (confirmed 2026-12-26).
+- **Next step:** the owner pushes, opens the pull request, waits for CI and the workflow `quickstart` (it starts by itself on the push), and merges. Step 98 (published image) was skipped. No next phase is approved.
 - Scope tiers: Core = Phases 0–6 · Stand-out = 7–9 · Stretch = 11.10 (only after Phase 9).
 
 ## 3. Stack (fixed: ask before adding anything)
 Python 3.12 · uv (`pyproject.toml` + `uv.lock`) · FastAPI + Uvicorn · Pydantic v2 + pydantic-settings ·
 PostgreSQL 16 · SQLAlchemy 2.x async + asyncpg · Alembic · Redis 7 (`redis.asyncio`, Lua, Streams, sorted sets) ·
-httpx · PyJWT (HS256) · PaymentProvider: mock service + Razorpay test mode · Locust + asyncio/httpx burst script ·
+httpx · PyJWT (HS256) · PaymentProvider: mock gateway only · Locust + asyncio/httpx burst script ·
 pytest + pytest-asyncio · ruff · mypy (strict on `app/`, `workers/`) · structlog · prometheus-client + Prometheus + Grafana ·
 nginx · GitHub Actions · Docker Compose (profiles `core`, `observability`, `bench`).
 Dev: WSL2 + Docker Desktop (WSL backend), repo inside the WSL filesystem. Uvicorn always `--workers 1`; scale via replicas.
@@ -41,7 +41,9 @@ Dev: WSL2 + Docker Desktop (WSL backend), repo inside the WSL filesystem. Uvicor
 | Lint / format / types (real) | `make lint` · `make fmt` · `make typecheck` |
 | Burst (real; needs `make up migrate seed`; resets the demo sale) | `make burst` · `make burst STRATEGY=redis_lua` (restarts api and workers with it) · `make burst ARGS="--requests 500"` |
 | Check a sale's invariants from Postgres, and from Redis if it owns the stock (real) | `uv run python -m benchmark.invariant [SALE_ID]` |
-| Benchmarks (Phase 9) | `make bench` · `make bench-all` · `make report` (writes `docs/benchmarks.md`) |
+| Dashboard on http://localhost:3000, Prometheus on 9090 (real) | `make observe` · `make test-alerts` |
+| One quick round / all 54 runs, about two hours, nothing else may run / write `docs/benchmarks.md` and the README table (real; own stack) | `make bench` · `make bench-all` (`ARGS="--resume FILE"`) · `make report` |
+| What CI proves: correct strategies sell exactly 20 units, `naive` is caught (real; needs `make up migrate`) | `make proof` |
 | Chaos (real; own Compose project and ports, needs no `make up`) | `make chaos` · `make chaos ARGS="C1b --strategy redis_lua --repeat 3"` |
 | Three API containers behind nginx, port 8080 (real) | `make scale` |
 | Waiting rooms (real; off by default) | `WAITING_ROOMS=on` and `ADMISSION_SECRET` in `.env`, see `.env.example` |
@@ -64,11 +66,12 @@ Every worker is a **separate process/container**, never a thread in the API.
   `app/strategies/redis_stock.py`; `queue_enter.lua`, `queue_poll.lua`, `queue_admit.lua` (`waiting_room.py`); `rate_limit.lua`
 - `app/services/`: sales, reservations (hold state machine), checkout, ledger, idempotency, waiting_room, rate_limit, outbox, `payments/`,
   `stream.py` (applies the events of `redis_lua` to Postgres), `drift.py` (finds drift), `reconcile.py` (repairs it), `payments/polling.py` (asks the provider)
-- `app/observability/metrics.py`: Prometheus metrics
+- `app/observability/metrics.py`: all metrics, served on port 9100 of every process (never published); `app/services/overview.py`: state of the whole
+  system, reported by the reconciler only · `infra/prometheus/` (scraping, alerts and their tests) · `infra/grafana/` (dashboard)
 - `workers/`: sale_scheduler, admitter, expiry_worker, stream_persister, outbox_relay, reconciler (+ `common.py` run loop)
 - `mock_payment/`: separate FastAPI service (port 8001) with latency/failure/duplicate/delayed-webhook knobs (`MOCK_*` env);
   imports nothing from `app/`
-- `benchmark/`: burst, locustfile, scenarios, run_all, invariant, chaos (`chaos_stack.py`: the only code that may touch its containers), scale, waiting_room, load (several client processes), report, `results/`
+- `benchmark/`: burst, locustfile, scenarios, run_all, rules (when a run is rejected), machine (clock, power, CPU), proof (CI), invariant, chaos (`chaos_stack.py`: the only code that may touch its containers), scale, waiting_room, load (several client processes), report, `results/`
 - `tests/`: `unit/`, `concurrency/`, `integration/`
 - `migrations/`: Alembic · `infra/`: nginx, prometheus, grafana · `scripts/seed.py`
 - `docs/`: `plan.md`, `architecture.md`, `benchmarks.md` (generated), `decisions/` (ADRs)
@@ -126,6 +129,7 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 - Time is compared with the clock of the store that decides: Postgres `now()`, or Redis `TIME` inside the scripts for `redis_lua`. Never a
   container clock. A hold is expired once `expires_at <= now()`; use `hold_is_live()` / `hold_is_overdue()`, not the bare status.
 - State change + outbox row in one transaction.
+- Metrics: no label that grows with use (`LABELS` in `tests/integration/test_metrics.py` is the list). Durations use `clock()` from `app/observability/metrics.py`.
 - Transaction boundaries are explicit and visible in service code.
 - Errors: RFC 9457 `application/problem+json` with a stable `code`.
 - Idempotency keys are scoped per (tenant_id, customer_id, key); see plan 8.5 for the two modes.
@@ -139,7 +143,7 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 - One phase at a time. At the end of a phase: tests passing, this file's status updated, ADR if needed, and a summary
   of what was built, how to verify it, and what the owner should understand.
 - No new dependencies, services, or scope beyond the plan without asking.
-- Unsure about an external API (Razorpay, Redis, PostgreSQL locking)? Check official docs, cite them, don't guess.
+- Unsure about an external system (Redis, PostgreSQL locking)? Check official docs, cite them, don't guess.
 - Write an ADR (`docs/decisions/NNNN-title.md`: context, decision, alternatives, consequences) for every significant decision.
 - Keep this file current: phase, completed phases, decisions, open questions.
 
@@ -151,17 +155,21 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
     Every commit passes `make lint typecheck test`. Stop only if correctness cannot be guaranteed, or for a new dependency, a
     change outside Phase 4, or anything irreversible: commit what is safe, write the blocker in `docs/phases/phase-4.md`.
   - **Exception, Phase 5 only, now over** (owner, 2026-12-23): the same rules on branch `phase-5-orders-payments`, messages `51 - …` to `59 - …`,
-    fixes `51a - …`. Stop before the manual Razorpay run.
+    fixes `51a - …`.
   - **Exception, Phase 6 only, now over** (owner, 2026-12-24): the same rules on branch `phase-6-redis-lua`, messages `61 - …` to `69 - …`,
     fixes `61a - …`. If something differs from the plan, take the option that keeps every invariant safe and record it here and in an ADR.
   - **Exception, Phase 7 only, now over** (owner, 2026-12-25): the same rules on branch `phase-7-reconcile-chaos`, messages `71 - …` to `79 - …`,
     fixes `71a - …`.
-  - **Exception, Phase 8 only** (owner, 2026-12-25): the same rules on branch `phase-8-scale-waiting-room`, messages `81 - …` to `89 - …`,
+  - **Exception, Phase 8 only, now over** (owner, 2026-12-25): the same rules on branch `phase-8-scale-waiting-room`, messages `81 - …` to `89 - …`,
     fixes `81a - …`.
+  - **Exception, Phase 9 only** (owner, 2026-12-26): the same rules on branch `phase-9-benchmarks-docs`, messages `91 - …` to `99 - …`,
+    fixes `91a - …`. Also stop if the scan of the history finds a real secret. While something is measured, nothing else runs.
+- Never add `Co-Authored-By`, `Claude-Session` or "Generated with Claude Code" lines to commits or PR text (owner, 2026-12-26).
+  Existing commits are not amended for it.
 - Never write code for a phase that hasn't been approved, and never start the next phase without the owner's confirmation.
 - Never use SQLite, or fake/mock Postgres or Redis, in tests: always real Postgres + Redis. (Mocking the
   *payment provider* is expected: the `mock_payment` service and locally signed fake webhooks.)
-- Never call real Razorpay from automated tests or CI; the tunnel (ngrok/cloudflared) is dev-only, for the manual E2E run.
+- No test or script calls a real payment gateway.
 - Never share one DB session across concurrent tasks in concurrency tests.
 - Never hand-edit `docs/benchmarks.md`: it is generated by `benchmark/report.py`.
 - Never fabricate, estimate, or round benchmark numbers, test outcomes, or README claims.
@@ -169,7 +177,6 @@ Every strategy implements `release()` and `expire_due()` (one shared version for
 - Never put business logic in route handlers.
 - Never run workers as threads inside the API.
 - Never use floats for money.
-- Never guess Razorpay header/event names: verify against the official docs.
 
 ## 11. Decisions log (ADRs in `docs/decisions/`)
 Written:
@@ -181,6 +188,7 @@ Written:
 - 0006: Finding and repairing drift, the epoch fence, asking the provider, the outbox (`0006-reconciliation-and-outbox.md`)
 - 0007: Waiting room: signed places, admission, the order of the checks (`0007-waiting-room.md`)
 - 0008: Merchants kept apart twice, rate limit, nginx and three containers (`0008-merchants-and-scaling.md`)
+- 0009: How we measure; the lease stays in Postgres and nginx waits 35 s, with numbers (`0009-measuring.md`)
 
 Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D1 Idempotency keys scoped by (tenant_id, customer_id, key).
@@ -191,7 +199,7 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D6 `sales.waiting_room_enabled` (default false) and `sales.admit_rate_per_sec`.
 - D7 Reserve path sets SOLD_OUT in the same atomic step; release/expiry flip back to LIVE. Reject `starts_at < now + 10s`; warm immediately if < 60s away.
 - D8 Late-payment re-reserve respects `per_customer_limit`; ENDED sale → straight to `REFUND_REQUIRED`. → ADR-0004
-- D9 Tunnel (ngrok/cloudflared) dev-only for the manual Razorpay E2E; automated tests sign fake webhooks locally.
+- D9 (only about trying a real gateway by hand) dropped, see D51.
 - D10 Dev env: WSL2 + Docker Desktop (WSL backend), repo in the WSL filesystem; keep `make`.
 - D11 Uvicorn pinned to `--workers 1`; scale only through container replicas.
 - D12 Plan stays at `docs/plan.md`.
@@ -224,7 +232,7 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D34 (2026-12-23) A failed payment attempt keeps the order open and the hold in place until the hold expires. → ADR-0004
 - D35 (2026-12-23) The provider order id lives on `orders`; `payments` has one row per attempt; a partial unique index allows
   one `CAPTURED` payment per order. → ADR-0004
-- D36 (2026-12-23) A small checkout page for the manual Razorpay run, served only when `ENVIRONMENT=dev`; key id only.
+- D36 (only about trying a real gateway by hand) dropped, see D51.
 - D37 (2026-12-23, by Claude) A late payment gets a new reservation and the order points to it. Losing to contention answers `503`, so
   the provider repeats the event; it is never a reason to refund. → ADR-0004
 - D38 (2026-12-23, by Claude) An order in `REFUND_REQUIRED` is final: later payments are marked for refund too, and checkout answers
@@ -233,7 +241,7 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
   ignored. → ADR-0004
 - D40 (2026-12-23, by Claude; changed by D54) Payment settings are checked where the provider is created (API start-up), not in `Settings`, so workers
   need no payment secrets.
-- D41 (2026-12-23) Razorpay blocks `ngrok.io` webhook URLs, so the manual run uses cloudflared or zrok (corrects D9).
+- D41 (only about trying a real gateway by hand) dropped, see D51.
 
 - D42 (2026-12-24; closed by D52) `appendfsync always` until Phase 7 can rebuild lost data; then choose with the measured numbers. → ADR-0002
 - D43 (2026-12-24) For `redis_lua` only, Postgres counters and ledger follow through the stream, not in the webhook's transaction. → ADR-0002
@@ -244,20 +252,20 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D48 (2026-12-24, by Claude) A sale that is not open stores no idempotency key under `redis_lua`. → ADR-0003
 - D49 (2026-12-24, by Claude) Redis does not store the order id with a sold hold: a reservation has only one order, so "already sold" is enough. → ADR-0002
 
-- D50 (2026-12-25) The `redis_lua` idempotency lease stays in Postgres; to be revisited with the Phase 9 measurements. It also stays because
-  the rebuild of Redis depends on it: the stored `201` is the proof of a reservation that Redis and the stream may have lost. → ADR-0002
-- D51 (2026-12-25) The manual Razorpay run stays open and must be done before Phase 9.
+- D50 (2026-12-25, closed 2026-12-28) The `redis_lua` idempotency lease stays in Postgres. Without it a burst on three containers is up to 1.59 times as fast (ADR-0009). It stays because
+  the rebuild of Redis depends on it: the stored `201` is the proof of a reservation that Redis and the stream may have lost. → ADR-0002, 0009
+- D51 (2026-12-26) Payments use a mock gateway; a real provider is out of scope.
 - D52 (2026-12-25) `appendfsync always` for good (closes D42); `everysec` stays available as a setting. → ADR-0002
 - D53 (2026-12-25) Only the reconciler may rebuild stock in Redis: paused sale, new epoch, every promise subtracted. It repairs by itself, but never
   an oversold sale and never under `naive` or `local_lock`. → ADR-0006
-- D54 (2026-12-25) The reconciler gets the provider's API key (changes D40), not the webhook secret. Keys come only from `.env` and never reach a log.
+- D54 (2026-12-25) The reconciler asks the provider, so it gets its address (changes D40). Secrets come only from `.env` and never reach a log.
 - D55 (2026-12-25) Drift is counted in `drift_reports`, the log and the admin answer; the Prometheus metric comes in Phase 9.
 
 - D56 (2026-12-25, by Claude) A rebuild asks the provider about the sale's open orders. A paid hold that is overdue counts as sold only while units are left;
   otherwise its payment is a late one. → ADR-0006
 - D57 (2026-12-25, by Claude) A rebuild deletes every older stock of the sale in Redis, not only the last one: an earlier rebuild may have died half-way. → ADR-0006
 - D58 (2026-12-25, by Claude) `orders.review_reason` marks an order for a person after 48 h. It is still paid normally if the money arrives after all. → ADR-0006
-- D59 (2026-12-25, by Claude) Logged exceptions no longer contain local variables: these included both Razorpay secrets.
+- D59 (2026-12-25, by Claude) Logged exceptions no longer contain local variables: these included payment secrets.
 - D60 (2026-12-25, by Claude) A sale is reconciled until 24 h (`IDEMPOTENCY_RETENTION_HOURS`) after its end.
 
 - D61 (2026-12-25) Merchants are kept apart by a filter in the session and by tests, not by row-level security. → ADR-0008
@@ -272,9 +280,16 @@ Owner decisions (2026-12-17), already reflected in `docs/plan.md`:
 - D70 (2026-12-25, by Claude) An expired token may take over a crashed `redis_lua` request only if Redis knows its reservation. → ADR-0007
 - D71 (2026-12-25, by Claude) 35 s without admission after a lost queue: 30 s for the polls, 5 s for a clock that is corrected. → ADR-0007
 
+Phase 9 notes (small, reversible; no ADR):
+- nginx needs `resolver_timeout 1s`: with the default it keeps old addresses for 30 s after a failed lookup, and healthy containers get no requests (ADR-0008).
+- What nginx logs is decided by the path (`map $uri $logged`), not in a location: a refused or failed poll is answered from another location, and tickets got into the log.
+- A change of `app/`, `workers/`, `infra/` or `benchmark/` after a measurement makes the numbers old: `report.py --check` names it. Measure everything again, never single runs.
+- Result files stay in the repo, also the older `bench-*.json`; the report uses the newest complete one.
+
 Phase 8 notes (small, reversible; no ADR):
 - On the owner's laptop (WSL) the wall clock jumps about 1.3 s forward every 30 s, because the monotonic clock runs too slow. Tests about rates must use Redis's clock.
-  All durations measured there are about 4% too short; comparisons are not affected.
+  Durations measured there are too short, by an amount that changes: about 4% in Phase 8, 9.3% on 2026-12-26. `CLOCK_MONOTONIC_RAW` is right
+  (compared with the clock of Windows); Python's `monotonic()` and `perf_counter()` are not.
 - `tests/integration/test_nginx.py` starts its own nginx containers, so `make test` needs Docker (it needed it already for `make up`).
 - After a change of `infra/nginx/nginx.conf`, a running nginx container must be recreated.
 - `make test` while three containers are under load can run out of Postgres connections.
@@ -333,7 +348,7 @@ Phase 0 notes (small, reversible; no ADR):
 - Problem `type` = `urn:flashguard:problem:<CODE>`. Ruff excludes `*.md` (ruff 0.17 would reformat code blocks in docs).
 
 ## 12. Open questions
-- For Phase 9: does the `redis_lua` idempotency lease stay in Postgres (D50)? First numbers in `docs/phases/phase-6.md`.
+- None. A design in which `redis_lua` needs no Postgres transaction for refused buyers would be a new phase (ADR-0009).
 
 ## graphify
 

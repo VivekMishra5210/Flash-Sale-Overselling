@@ -1,0 +1,103 @@
+[
+ {
+  "scenario": "C3k",
+  "strategy": "redis_lua",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.23,
+  "settled_after_s": 1.1,
+  "max_waiting_events": 12,
+  "sold": 52,
+  "paid_late_or_refunded": 0,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 11,
+   "POST checkout 201": 52,
+   "POST reservations 201": 71,
+   "POST reservations NO_ANSWER": 1,
+   "POST reservations SOLD_OUT": 79
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "nginx": {
+    "requests_that_met_the_dead_container": 3,
+    "last_one_after_s": 0.0
+   },
+   "buyers_waited_s": {
+    "requests": 213,
+    "median": 0.015,
+    "longer_than_1_s": 0,
+    "longest": 0.19
+   }
+  }
+ },
+ {
+  "scenario": "C3s",
+  "strategy": "redis_lua",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.23,
+  "settled_after_s": 1.36,
+  "max_waiting_events": 12,
+  "sold": 52,
+  "paid_late_or_refunded": 0,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 11,
+   "POST checkout 201": 52,
+   "POST reservations 201": 71,
+   "POST reservations SOLD_OUT": 79
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "nginx": {
+    "requests_that_met_the_dead_container": 5,
+    "last_one_after_s": 7.8
+   },
+   "buyers_waited_s": {
+    "requests": 213,
+    "median": 0.015,
+    "longer_than_1_s": 0,
+    "longest": 0.06
+   }
+  }
+ },
+ {
+  "scenario": "C3f",
+  "strategy": "redis_lua",
+  "ok": true,
+  "problems": [],
+  "drift": [],
+  "longest_gap_s": 0.27,
+  "settled_after_s": 0.63,
+  "max_waiting_events": 12,
+  "sold": 52,
+  "paid_late_or_refunded": 0,
+  "outbox_copies": 0,
+  "answers": {
+   "DELETE 204": 11,
+   "POST checkout 201": 52,
+   "POST reservations 201": 71,
+   "POST reservations NO_ANSWER": 1,
+   "POST reservations SOLD_OUT": 79
+  },
+  "notes": {
+   "unpaid_orders": 0,
+   "lost_webhooks": 0,
+   "nginx": {
+    "requests_that_met_the_dead_container": 2,
+    "last_one_after_s": 35.8
+   },
+   "buyers_waited_s": {
+    "requests": 213,
+    "median": 0.014,
+    "longer_than_1_s": 1,
+    "longest": 35.26
+   }
+  }
+ }
+]

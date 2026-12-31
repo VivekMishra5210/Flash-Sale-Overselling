@@ -29,7 +29,7 @@ KINDS = {"payment.captured": EventKind.CAPTURED, "payment.failed": EventKind.FAI
 
 class _Payment(BaseModel):
     id: PaymentId
-    order_id: str
+    order_id: str | None  # null for payments made without an order
     amount: Paise
     currency: Currency
 
@@ -70,6 +70,8 @@ class MockProvider(HttpProvider):
         kind = KINDS.get(webhook.event)
         if kind is None:
             return None
+        if webhook.payment.order_id is None:
+            return None  # not from our checkout, which always creates an order first
         return PaymentEvent(
             event_id=event_id,
             kind=kind,

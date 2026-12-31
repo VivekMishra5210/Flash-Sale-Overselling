@@ -155,7 +155,7 @@ def test_ports_in_use_are_refused() -> None:
 def test_compose_always_gets_the_project_and_nothing_from_env_files(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "real")
+    monkeypatch.setenv("MOCK_WEBHOOK_SECRET", "real")
     monkeypatch.setenv("COMPOSE_PROJECT_NAME", "flashguard")
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://real")
     docker = FakeDocker()
@@ -167,7 +167,7 @@ def test_compose_always_gets_the_project_and_nothing_from_env_files(
     for command, env in composed:
         assert command[2:4] == ["-p", PROJECT]
         assert command[command.index("--env-file") + 1] == "/dev/null"
-        assert not {"RAZORPAY_KEY_SECRET", "COMPOSE_PROJECT_NAME", "DATABASE_URL"} & set(env)
+        assert not {"MOCK_WEBHOOK_SECRET", "COMPOSE_PROJECT_NAME", "DATABASE_URL"} & set(env)
         assert {name: env[name] for name in PORTS} == {k: str(v) for k, v in PORTS.items()}
 
 
@@ -190,6 +190,6 @@ def test_its_ports_are_not_those_of_the_dev_stack() -> None:
     assert len(published) == text.count("127.0.0.1:${")
     names = {name for name, _ in published}
     defaults = {int(port) for _, port in published}
-    assert defaults == {5432, 6379, 8000, 8001, 8002, 8003, 8080}
+    assert defaults == {3000, 5432, 6379, 8000, 8001, 8002, 8003, 8080, 9090}
     assert names == set(PORTS)  # so every port is really moved
     assert not defaults & set(PORTS.values())

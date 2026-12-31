@@ -281,7 +281,18 @@ async def test_late_payments_take_a_free_unit_or_are_refunded(shop: Shop) -> Non
 
 
 async def test_payment_and_expiry_of_one_hold_have_one_winner(shop: Shop) -> None:
-    """Many holds, paid while the expiry worker keeps trying; every deadline passes meanwhile."""
+    """If the clock of the machine jumps, all payments may land on one side of the deadlines. Such a
+    round is checked like any other, but shows nothing about the race, so another one follows."""
+    for _ in range(5):
+        in_time = await pay_around_the_deadline(shop)
+        if 0 < in_time < 30:
+            return
+    pytest.fail("payments and deadlines never overlapped")
+
+
+async def pay_around_the_deadline(shop: Shop) -> int:
+    """Many holds, paid while the expiry worker keeps trying; every deadline passes meanwhile.
+    Returns how many payments were in time."""
     sale_id = await shop.sale(units=30, per_customer_limit=30)
     async with shop.sessions() as session, session.begin():
         epoch = await session.scalar(select(Sale.stock_epoch).where(Sale.id == sale_id))
@@ -325,8 +336,8 @@ async def test_payment_and_expiry_of_one_hold_have_one_winner(shop: Shop) -> Non
             )
         )
     assert kept is not None
-    assert 0 < kept < 30  # some were in time and some were late
     await shop.assert_settled(sale_id, available=0, sold=30)
+    return kept
 
 
 async def test_a_webhook_while_redis_is_down_is_not_accepted(

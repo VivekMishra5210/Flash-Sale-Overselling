@@ -4,6 +4,7 @@ The containers are nginx too. `return 444` reads the request and closes the conn
 answer: from outside, that is an API process that died in the middle of the work. Their logs say how
 often a request really arrived. Frozen and killed API containers: benchmark/chaos.py, C3."""
 
+import contextlib
 import json
 import subprocess
 import time
@@ -25,6 +26,7 @@ http {
     listen 8000;
     location / { return 200 "$http_x_forwarded_for"; }
     location /dies { return 444; }
+    location ~ /queue/dies { return 444; }
     location /busy { return 503 "busy"; }
   }
 }
@@ -112,7 +114,22 @@ def test_polls_are_limited_per_ticket_and_not_per_buyer_address(proxy: Proxy) ->
     # Other tickets, joining, and everything else: not limited.
     assert {proxy.http.get(f"{sale}/e.{i}").status_code for i in range(20)} == {200}
     assert {proxy.http.post(sale).status_code for _ in range(20)} == {200}
-    assert "e.0123" not in docker("logs", proxy.name)
+
+
+@pytest.mark.parametrize(("ticket", "polls", "last"), [("e.0123", 8, 429), ("dies.0123", 1, 502)])
+def test_a_ticket_is_never_logged_not_even_when_the_poll_fails(
+    proxy: Proxy, ticket: str, polls: int, last: int
+) -> None:
+    """A ticket is the proof of a place. nginx answers a failed poll from another location, and
+    writes its log up to a second late: a check without the pause proves nothing."""
+    ticket = f"{ticket}{uuid.uuid4().hex}"
+    path = f"/v1/sales/{uuid.uuid4()}/queue/{ticket}"
+    assert [proxy.http.get(path).status_code for _ in range(polls)][-1] == last
+    proxy.http.get(f"/after-{ticket[:4]}")
+    time.sleep(1.5)
+    log = docker("logs", proxy.name)
+    assert f'"/after-{ticket[:4]}"' in log
+    assert ticket not in log
 
 
 def test_the_log_names_the_container(proxy: Proxy) -> None:
@@ -139,3 +156,73 @@ def test_a_container_that_is_gone_costs_at_most_the_request_under_way(proxy: Pro
         time.sleep(0.04)
     assert set(codes[-20:]) == {200}
     assert sum(code != 200 for code in codes) <= 1
+
+
+# Knows one name. Until the file /tmp/moved exists it gives the first address; then it fails once
+# (SERVFAIL, as Docker's DNS does now and then while containers are replaced), then the second.
+DNS = """
+import os, socket, sys
+old, new = sys.argv[1:]
+failed = False
+server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+server.bind(("", 53))
+while True:
+    query, client = server.recvfrom(512)
+    question = query[12:]
+    if os.path.exists("/tmp/moved") and not failed:
+        failed = True
+        server.sendto(query[:2] + b"\\x81\\x82" + query[4:6] + bytes(6) + question, client)
+        continue
+    address = socket.inet_aton(new if failed else old)
+    record = b"\\xc0\\x0c\\x00\\x01\\x00\\x01" + (1).to_bytes(4, "big") + b"\\x00\\x04" + address
+    counts = b"\\x00\\x01" + b"\\x00\\x01" + bytes(4)
+    server.sendto(query[:2] + b"\\x81\\x80" + counts + question + record, client)
+"""
+
+
+def test_a_failed_lookup_does_not_hide_new_containers(tmp_path: Path) -> None:
+    """With nginx's default it asks again only after 30 s, and until then every request goes to
+    addresses that are gone, although all containers are healthy."""
+    name = f"flashguard-test-dns-{uuid.uuid4().hex[:8]}"
+    names = [f"{name}-old", f"{name}-new", f"{name}-dns", name]
+    old, new, dns, _ = names
+    api_config, config = tmp_path / "api.conf", tmp_path / "nginx.conf"
+    api_config.write_text(FAILING_API)
+    ours = CONFIG.read_text()
+    assert ours.count("resolver 127.0.0.11 ") == 1
+
+    def address(container: str) -> str:
+        found = json.loads(docker("inspect", container))[0]["NetworkSettings"]["Networks"]
+        return str(found[name]["IPAddress"])
+
+    docker("network", "create", name)
+    try:
+        for api in (old, new):
+            docker("run", "-d", "--name", api, "--network", name,
+                   "-v", f"{api_config}:/etc/nginx/nginx.conf:ro", IMAGE)  # fmt: skip
+        docker("run", "-d", "--name", dns, "--network", name, "python:3.12-slim-bookworm",
+               "python", "-c", DNS, address(old), address(new))  # fmt: skip
+        config.write_text(ours.replace("resolver 127.0.0.11 ", f"resolver {address(dns)} "))
+        docker("run", "-d", "--name", name, "--network", name, "-p", "127.0.0.1::8080",
+               "-v", f"{config}:/etc/nginx/nginx.conf:ro", IMAGE)  # fmt: skip
+        port = docker("port", name, "8080").strip().rsplit(":", 1)[1]
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as http:
+
+            def reaches(api: str, within_s: float) -> bool:
+                deadline = time.monotonic() + within_s
+                while time.monotonic() < deadline:
+                    path = f"/{uuid.uuid4().hex}"
+                    with contextlib.suppress(httpx.HTTPError):
+                        http.get(path)
+                    time.sleep(0.2)
+                    if f"GET {path}" in docker("logs", api):
+                        return True
+                return False
+
+            assert reaches(old, 20), docker("logs", name)
+            docker("exec", dns, "touch", "/tmp/moved")
+            assert reaches(new, 10), docker("logs", name)
+            assert "could not be resolved (2: Server failure)" in docker("logs", name)
+    finally:
+        subprocess.run(["docker", "rm", "-f", *names], capture_output=True, check=False)
+        subprocess.run(["docker", "network", "rm", name], capture_output=True, check=False)

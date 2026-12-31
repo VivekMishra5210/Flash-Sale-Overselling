@@ -286,6 +286,15 @@ class RedisStock:
         )
         return [uuid.UUID(reservation_id) for reservation_id in due]
 
+    async def oldest_overdue_s(self, epochs: Sequence[uuid.UUID]) -> float:
+        """How long the oldest hold past its deadline has waited to be returned; 0 if none."""
+        now = await self._now_ms()
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for epoch in epochs:
+                pipe.zrange(_holds_key(epoch), 0, 0, withscores=True)
+            first = [deadline for holds in await pipe.execute() for _, deadline in holds]
+        return max(0.0, (now - min(first)) / 1000) if first else 0.0
+
     async def customer_due_holds(self, epoch: uuid.UUID, customer_id: str) -> list[uuid.UUID]:
         due = await self._redis.zrange(
             _customer_key(epoch, customer_id), "-inf", await self._now_ms(), byscore=True

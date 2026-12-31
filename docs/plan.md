@@ -73,7 +73,7 @@ Reference reading (owner has read these):
 - A frontend / storefront UI. (A minimal Grafana dashboard is the only UI.)
 - Shipping, tax, discounts, carts with multiple products. **One product per sale, quantity per
   reservation is small (1–N, bounded by per-customer limit).**
-- Real money. Payments use a mock provider and Razorpay **test mode** only.
+- Real money. Payments use a mock gateway; a real provider is out of scope.
 - Customer refunds. A `REFUND_REQUIRED` order is flagged and an outbox event is emitted; performing
   the refund is out of scope.
 - Kubernetes. Docker Compose is the deployment target (optional single-VM deploy as stretch).
@@ -94,7 +94,7 @@ Reference reading (owner has read these):
 | Cache / counters / queues | Redis 7 (`redis.asyncio`), Lua scripts, Redis Streams, sorted sets |
 | HTTP client | httpx (async) |
 | Tokens | PyJWT (HS256) for waiting-room admission tokens |
-| Payments | `PaymentProvider` abstraction: Mock provider (own service) + Razorpay test mode |
+| Payments | `PaymentProvider` abstraction: mock gateway (own service) |
 | Load testing | Locust + a custom asyncio/httpx burst script |
 | Testing | pytest, pytest-asyncio, against **real Postgres and Redis** (never SQLite) |
 | Lint / types | ruff (lint + format), mypy (strict on `app/` and `workers/`) |
@@ -105,7 +105,6 @@ Reference reading (owner has read these):
 | Orchestration | Docker Compose (with profiles: `core`, `observability`, `bench`) |
 | App server | Uvicorn pinned to `--workers 1` per container; scale only through container replicas |
 | Dev environment | WSL2 + Docker Desktop (WSL backend); repo lives inside the WSL filesystem; `make` from WSL |
-| Webhook tunnel | cloudflared or zrok (Razorpay blocks `ngrok.io` webhook URLs), **dev-only**, for the manual Razorpay E2E run; never in Compose or CI |
 
 ---
 
@@ -136,7 +135,7 @@ Locust / burst script  (simulated buyers)
                 └─ reconciler       (detects & repairs Redis/Postgres/ledger drift)
 
   Mock payment service  ◄──►  API  (payments + webhooks, with configurable latency/failures/duplicates)
-  Prometheus + Grafana  ◄──   /metrics on API and workers
+  Prometheus + Grafana  ◄──   port 9100 of API and workers
 ```
 
 Layering inside the API: **routes (thin) → services (business logic) → strategies / DB access**.
@@ -281,8 +280,8 @@ Strategy is selected via `INVENTORY_STRATEGY` env var through `app/strategies/fa
    writes everything above except the counters and the ledger row: those follow through the stream. If the transaction does not commit,
    the provider's next delivery finds "already sold" and finishes the order; until then nothing closes the order as unpaid.
 6. **Payment failed** → only the attempt is recorded. The order stays PENDING_PAYMENT and the hold stays, so the buyer can
-   retry until the hold expires. Then the units return as for any expired hold and the order becomes FAILED. (Razorpay
-   asks for this: a failed payment can still be captured later. See ADR-0004.)
+   retry until the hold expires. Then the units return as for any expired hold and the order becomes FAILED. (A gateway may
+   still capture a payment that failed before. See ADR-0004.)
 7. **Release / cancel**: `DELETE /v1/reservations/{id}`. For `redis_lua`, Redis releases the hold and Postgres follows through the stream.
 
 ### 8.3 Hold expiry (`expiry_worker`)
@@ -320,8 +319,7 @@ Performing the refund is out of scope. Document this in an ADR.
 - **Checkout is safe to re-run** (e.g. after a lease takeover): if an order already exists for the
   reservation (`orders.reservation_id` is UNIQUE), reuse that order and its existing provider order instead
   of creating new ones. Pass a deterministic idempotency reference derived from our order id to the payment
-  provider where it supports one: our order id as `receipt` (mock: same receipt, same order; Razorpay: with
-  `unique_receipt: true`, which its guides describe but its API reference does not; the manual run checks it).
+  provider where it supports one: our order id as `receipt` (the mock: same receipt, same order).
 - **What is stored:** the response (status code + body) is saved on the key row **in the same transaction
   as the state change, before commit** (DB-strategy reserve), or in the transaction that sets COMPLETED
   (lease mode). Final outcomes are stored and replayed: `2xx` and business `4xx` such as
@@ -391,17 +389,15 @@ Error responses use RFC 9457 `application/problem+json` with a stable `code` fie
 - `DELETE /v1/reservations/{id}`
 - `GET /v1/orders/{id}`
 
-**Webhooks:** `POST /v1/webhooks/payments/{provider}` (signature verified; for Razorpay, HMAC-SHA256
-of the raw body — **verify exact header names and event names against Razorpay's official docs when
-implementing; do not guess**). Automated tests sign fake webhooks locally with the test secret; real
-Razorpay webhooks reach a dev machine only through a dev-only tunnel (cloudflared or zrok) during the
-manual E2E run.
+**Webhooks:** `POST /v1/webhooks/payments/{provider}` (signature verified: HMAC-SHA256
+of the raw body). They come from the mock gateway; tests also sign webhooks themselves, with a test secret.
 
 **Admin / ops** (header `X-Admin-Token`, dev/bench only):
 - `POST /admin/sales/{id}/reset`, `GET /admin/sales/{id}/invariants`, `POST /admin/reconcile`
 
 **Health / metrics:** `GET /healthz` (liveness), `GET /readyz` (DB + Redis reachable; the DB check
-uses its own pool of 1, so a full request pool is not reported as Postgres being down), `GET /metrics`
+uses its own pool of 1, so a full request pool is not reported as Postgres being down). Metrics are
+not part of this API: the API and every worker serve them on port 9100, only inside the Compose network.
 
 ---
 
@@ -458,7 +454,7 @@ flashguard/
 │   │   ├── waiting_room.py
 │   │   ├── rate_limit.py
 │   │   ├── outbox.py
-│   │   └── payments/           # base.py (PaymentProvider), mock.py, razorpay.py
+│   │   └── payments/           # base.py (PaymentProvider), mock.py
 │   └── observability/
 │       └── metrics.py
 ├── workers/
@@ -476,10 +472,13 @@ flashguard/
 │   ├── locustfile.py           # full buyer journey
 │   ├── scenarios.py            # scenario definitions (Section 12)
 │   ├── run_all.py              # runs every strategy × scenario
+│   ├── rules.py                # when a run is rejected
+│   ├── machine.py              # clock, power, CPU use by others
+│   ├── proof.py                # CI: correct strategies pass, naive is caught
 │   ├── invariant.py
 │   ├── chaos.py                # docker-based fault injection
 │   ├── report.py               # generates docs/benchmarks.md from results
-│   └── results/                # generated CSV/JSON (one sample committed)
+│   └── results/                # generated CSV/JSON (committed)
 ├── tests/
 │   ├── conftest.py
 │   ├── unit/
@@ -488,7 +487,7 @@ flashguard/
 ├── infra/
 │   ├── nginx/nginx.conf
 │   ├── prometheus/prometheus.yml
-│   └── grafana/                # provisioning + dashboards/flash-sale.json
+│   └── grafana/                # provisioning + dashboards/flashguard.json
 ├── scripts/
 │   └── seed.py
 └── docs/
@@ -499,7 +498,7 @@ flashguard/
 ```
 
 Makefile targets (minimum): `up`, `down`, `logs`, `migrate`, `seed`, `test`, `test-concurrency`,
-`lint`, `fmt`, `typecheck`, `burst`, `bench`, `bench-all`, `chaos`, `report`.
+`lint`, `fmt`, `typecheck`, `burst`, `bench`, `bench-all`, `chaos`, `report`, `observe`, `proof`.
 
 ---
 
@@ -554,14 +553,14 @@ Scope tiers: **Core = Phases 0–6** · **Stand-out = Phases 7–9** · **Stretc
 
 ### Phase 5 — Orders + payments
 - `orders`, `payments`, `processed_webhooks`, outbox table (write-only for now).
-- `PaymentProvider` interface; `mock_payment` service with latency/failure/duplicate/delayed webhook knobs;
-  Razorpay test-mode provider with signature verification.
+- `PaymentProvider` interface; `mock_payment` service with latency/failure/duplicate/delayed webhook knobs,
+  and signed webhooks.
 - Checkout flow, webhook handling in one transaction, failed attempts and retries, unpaid orders, late-payment edge case.
-- Automated tests sign fake webhooks locally; the Razorpay run uses a dev-only tunnel and is manual.
+- Tests also sign webhooks locally. No real gateway is ever called.
 - **Done when:** integration tests pass with 30% failed payment attempts (followed by retries, plus holds that expire unpaid) and
   20% duplicate webhooks, all invariants hold,
   re-running checkout for the same reservation (including after a lease takeover) reuses the existing order
-  and provider order and creates no duplicates, and one manual end-to-end run works against Razorpay test mode.
+  and provider order and creates no duplicates.
 
 ### Phase 6 — Redis + Lua strategy
 - `reserve.lua` / `end_hold.lua`, sold-out flag, per-customer counter in Redis, reservation hash + holds
@@ -615,7 +614,7 @@ Scope tiers: **Core = Phases 0–6** · **Stand-out = Phases 7–9** · **Stretc
 | ID | Scenario | Setup | Strategies |
 |---|---|---|---|
 | S1 | Burst | 100 units, 2,000 simultaneous reserve requests, 1 replica | all six |
-| S2 | Sustained journey | 1,000 units, Locust users = the machine's measured maximum (record how it was measured), ramping over 60s, full reserve → checkout → pay | `atomic`, `pessimistic`, `redis_lua` |
+| S2 | Sustained journey | 20,000 units (1,000 would be gone within the ramp), Locust users = the machine's measured maximum (record how it was measured), ramping over 60s, full reserve → checkout → pay | `atomic`, `pessimistic`, `redis_lua` |
 | S3 | Multi-replica | S1 against 3 replicas behind nginx | `local_lock` + correct strategies |
 | S4 | Hot contention | 10 units, 5,000 requests (stress lock/retry behaviour) | correct strategies |
 
@@ -677,7 +676,7 @@ Each ends with reconciliation + invariant check; record drift found and repaired
 - Work one phase at a time. Stop at the end of each phase and summarise what was built, how to verify it,
   and what the owner should understand before moving on.
 - Do not add dependencies, services, or scope beyond this plan without asking.
-- When unsure about an external API (Razorpay, Redis command behaviour, PostgreSQL locking semantics),
+- When unsure about an external system (Redis command behaviour, PostgreSQL locking semantics),
   check official documentation instead of guessing, and cite it.
 - Write an ADR (`docs/decisions/NNNN-title.md`: context, decision, alternatives, consequences) for every
   significant decision.

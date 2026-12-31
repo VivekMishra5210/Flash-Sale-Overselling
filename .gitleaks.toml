@@ -1,0 +1,8 @@
+# Used by scripts/scan_secrets.py. Everything gitleaks knows, minus what is public on purpose.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The documented default of the dev stack (docker-compose.yml); /admin is on localhost only"
+regexTarget = "secret"
+regexes = ['''^dev-admin-token$''']

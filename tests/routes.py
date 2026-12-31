@@ -30,7 +30,6 @@ ADMIN = {
 NO_DATA = {
     "GET /healthz",
     "GET /readyz",
-    "GET /dev/checkout",
     "GET /docs",
     "GET /docs/oauth2-redirect",
     "GET /redoc",

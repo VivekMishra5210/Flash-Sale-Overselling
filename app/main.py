@@ -13,7 +13,6 @@ from fastapi import FastAPI
 
 from app.api.admin import router as admin_router
 from app.api.deps import Resources
-from app.api.dev import router as dev_router
 from app.api.health import router as health_router
 from app.api.v1.orders import router as orders_router
 from app.api.v1.products import router as products_router
@@ -26,6 +25,7 @@ from app.core.errors import install_error_handlers
 from app.core.logging import RequestContextMiddleware, configure_logging
 from app.db.redis import create_redis
 from app.db.session import create_engine, create_health_engine, create_sessionmaker
+from app.observability.metrics import PoolUse, serving
 from app.services.payments.base import PaymentProvider
 from app.services.payments.factory import create_provider
 from app.services.rate_limit import RateLimiter
@@ -61,6 +61,7 @@ def create_app(
         strategy = create_strategy(settings, redis)
         waiting_room = create_waiting_room(settings, redis)
         await strategy.start()
+        pool_use = PoolUse(engine, settings.db_pool_size)
         app.state.resources = Resources(
             settings=settings,
             engine=engine,
@@ -81,7 +82,8 @@ def create_app(
             naive_race_delay_ms=settings.naive_race_delay_ms,
         )
         try:
-            yield
+            with serving(settings.metrics_port, pool_use):
+                yield
         finally:
             await provider.aclose()
             await redis.aclose()
@@ -99,8 +101,6 @@ def create_app(
     app.include_router(reservations_router)
     app.include_router(orders_router)
     app.include_router(webhooks_router)
-    if settings.environment == "dev":
-        app.include_router(dev_router)
     if settings.admin_token is not None:
         app.include_router(admin_router)
     return app

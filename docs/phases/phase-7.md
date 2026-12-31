@@ -16,7 +16,7 @@ Goal: whatever dies during a sale, the stores agree again afterwards, no unit is
 | 4 `naive`, `local_lock` | None | – |
 | 5 Lost webhooks | "A report for a person" was vague | `orders.review_reason`, set after 48 h with the reason |
 | 6 The two gaps | Tests were planned, not "failing test first" | Each test is run against the old code first; its failure is in the result below |
-| 7 Provider keys | **Already broken in merged code:** log lines of an exception contained the local variables of every frame, and with them both Razorpay secrets | Local variables are no longer logged; a test checks it |
+| 7 Provider keys | **Already broken in merged code:** log lines of an exception contained the local variables of every frame, and with them both payment secrets | Local variables are no longer logged; a test checks it |
 | 8 `chaos.py` | "Ports of its own" was not specific | Ports 18000 and up; it refuses a port that is in use |
 
 Where the text below differs from this table, the table counts.
@@ -131,7 +131,7 @@ It writes one `OVERSOLD` report with the number of units and logs an error; repe
 as they are, so every check that failed before fails afterwards too. Who loses their unit is a business decision, not a repair.
 
 ### 6. Redis says sold, the webhook never comes back
-**The reconciler asks the provider**, with [`GET /v1/orders/{id}/payments`](https://razorpay.com/docs/api/orders/fetch-payments/).
+**The reconciler asks the provider**, for the payments of an order.
 - **When:** first 60 s after the sale appears in the ledger without a paid order. Then with growing pauses, up to 48 h. Webhooks are normally faster.
 - **Captured:** it goes through the *same* function as a webhook, with the same row lock and the same check of payment id and amount. If webhook and answer come
   together, one waits and then finds the work done.
@@ -205,7 +205,7 @@ All with `redis_lua`; C3 to C7 also with `atomic`. Each ends with: wait until se
    `docs/plan.md` §8.9 says "Postgres is the source of truth"; it becomes the table in question 3.
 3. **The reconciler repairs by itself**, except in the cases of question 5. The alternative is to report only and repair through `POST /admin/reconcile`. I recommend
    automatic: a lost Redis would otherwise stop the sale until somebody wakes up.
-4. **The reconciler gets the Razorpay API key** (changes D40), and your manual run gets one more step: check the payments call against the real test mode.
+4. **The reconciler gets the provider's API key** (changes D40).
 5. **Three more scenarios** (C1b, C6, C7). They are the ones that test this phase's own code.
 6. **The drift metric:** `docs/plan.md` wants `inventory_drift_total` now, but metrics arrive in Phase 9. I recommend counting in `drift_reports`, the log and the
    admin answer now, and exporting to Prometheus in Phase 9.
@@ -235,7 +235,7 @@ config, `docker-compose.yml`, `Makefile`. **No new dependency.**
 - **Real drift found:** wrong counter, missing hold, sold hold turned back into held, older Redis state after a restart, all keys gone.
 - **Crash after each repair step:** the next round finishes, and nothing is counted twice.
 - **`naive`:** the same rows before and after the reconciler, and I1 still fails.
-- **Provider:** answer and webhook at the same time; wrong amount; no answer; Razorpay's documented format with a replaced transport.
+- **Provider:** answer and webhook at the same time; wrong amount; no answer; answers in the wrong format.
 - **`chaos.py`:** refuses containers with other labels. Tested with fake answers from Docker, not on your containers.
 - As before, I put bugs back on purpose and check that a test catches each one.
 
@@ -297,7 +297,7 @@ checkout of a hold only in the lost stream:      assert (404, 'RESERVATION_NOT_F
 ## Bugs found while building
 - **A rebuild that died at one certain point left the sale closed for ever.** The process stopped after the commit, before it had deleted the old stock. My crash test found it. Now every older
   stock of the sale is deleted (D57).
-- **Local variables in error logs** contained both Razorpay secrets (rule 7).
+- **Local variables in error logs** contained both payment secrets (rule 7).
 - Four tests depended on timing or on what other tests left behind. Two failed only under load, one only in a certain order. All four are fixed in the tests; the product was right.
 
 ## Decisions I made on my own
@@ -331,7 +331,7 @@ In `CLAUDE.md` as D56 to D60, reasons in ADR-0006. The ones to look at:
 - C1b's gap depends on where in its 5 s round the reconciler is, and Redis is back sooner than in C1.
 - Drift was found only where data was really deleted. Lag, crashes and restarts never caused a false repair.
 
-**Not shown:** nginx noticing a dead replica (Phase 8), the loss of Postgres, more load than this, and anything against the real Razorpay.
+**Not shown:** nginx noticing a dead replica (Phase 8), the loss of Postgres, more load than this, and anything against a real payment gateway.
 
 ## Measured
 | What | Result |
@@ -374,7 +374,6 @@ make chaos ARGS="C1b --strategy redis_lua"        # own stack, about a minute; r
 ```
 
 ## Open
-- **The manual Razorpay run, before Phase 9 (D51).** It has a new step 7b: a webhook that never comes, and the format of the payments-of-an-order answer.
 - An event that cannot be applied still stops `stream_persister`. The reconciler reports it, a person must act.
 - `outbox`, `processed_webhooks` and `drift_reports` are never cleaned up.
 - For Phase 9: metrics for drift, the age of the lag and orders to review.
@@ -394,7 +393,7 @@ make chaos ARGS="C1b --strategy redis_lua"        # own stack, about a minute; r
 - POST /admin/reconcile, make chaos (8 faults, own Compose project).
 
 ## Fixes in merged code
-- Exceptions in the log contained local variables, among them the Razorpay key and webhook secrets.
+- Exceptions in the log contained local variables, among them both payment secrets.
 - A payment in time was marked for refund if Redis had lost the hold and the sale was over.
 - Checkout answered 404 for a hold that only the lost stream knew.
 
@@ -409,6 +408,5 @@ redis_lua reserve.
 ADR-0006; ADR-0002 and ADR-0004 updated. appendfsync stays `always`.
 
 ## Not included
-nginx and the waiting room (Phase 8), Prometheus (Phase 9), refunds themselves. The manual Razorpay test-mode
-run is still open.
+nginx and the waiting room (Phase 8), Prometheus (Phase 9), refunds themselves.
 ```
