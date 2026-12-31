@@ -11,7 +11,16 @@ import pytest
 
 from benchmark import report, rules
 from benchmark.burst import Answer, strict_findings
-from benchmark.report import END, START, cell, document, newest_result, readme_table, with_table
+from benchmark.report import (
+    END,
+    START,
+    cell,
+    document,
+    headline,
+    newest_result,
+    readme_table,
+    with_table,
+)
 from benchmark.scenarios import ALL, SCENARIOS
 
 
@@ -111,6 +120,19 @@ def test_a_missing_run_is_not_measured_and_never_filled_in(result: dict[str, Any
     assert row(readme_table(result), "atomic")[1] == "**no**"
 
 
+def test_the_headline_says_what_the_worst_runs_did(result: dict[str, Any]) -> None:
+    change(result, "S1", "naive", 1, oversold=1234)
+    assert "`naive` oversold 1,234 units in its worst run" in headline(result)
+    assert "the 4 correct strategies oversold none in any run." in headline(result)
+    assert headline(result) in readme_table(result)
+    change(result, "S4", "optimistic", 2, rejected=["battery"])
+    assert "strategies were not measured completely" in headline(result)
+    change(result, "S4", "redis_lua", 0, oversold=3)
+    assert "strategies oversold up to 3." in headline(result)
+    change(result, "S1", "naive", 0, rejected=["battery"])
+    assert "`naive` was not measured" in headline(result)
+
+
 def test_unstable_cells_are_marked(result: dict[str, Any]) -> None:
     assert "⚠" not in cell(result, "S1", "naive").rate()
     change(result, "S1", "naive", 0, per_second=79.9)
@@ -118,7 +140,7 @@ def test_unstable_cells_are_marked(result: dict[str, Any]) -> None:
 
 
 def test_what_was_not_tested_is_a_dash(result: dict[str, Any]) -> None:
-    assert row(readme_table(result), "naive")[3:] == ["-", "110.0", "-", "-", "-"]
+    assert row(readme_table(result), "naive")[3:] == ["-", "110.0", "-"]
 
 
 @pytest.mark.parametrize(

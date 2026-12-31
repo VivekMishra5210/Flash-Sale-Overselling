@@ -1,5 +1,5 @@
-"""Writes docs/benchmarks.md, and the table in README.md between its two markers, from the newest
-complete result of benchmark/run_all.py.
+"""Writes docs/benchmarks.md, and the headline and table in README.md between its two markers, from
+the newest complete result of benchmark/run_all.py.
 
     uv run python -m benchmark.report            # write both
     uv run python -m benchmark.report --check    # change nothing; fail if they are not up to date
@@ -20,7 +20,15 @@ from typing import Any
 
 from benchmark import rules
 from benchmark.chaos_stack import REPOSITORY
-from benchmark.scenarios import ALL, MOST_ERRORS, MOST_P95_S, ROUNDS, SCENARIOS, Scenario
+from benchmark.scenarios import (
+    ALL,
+    CORRECT,
+    MOST_ERRORS,
+    MOST_P95_S,
+    ROUNDS,
+    SCENARIOS,
+    Scenario,
+)
 
 DOCUMENT = REPOSITORY / "docs" / "benchmarks.md"
 README = REPOSITORY / "README.md"
@@ -133,6 +141,32 @@ def _contention(run: dict[str, Any]) -> str:
     return "-"
 
 
+def headline(result: dict[str, Any]) -> str:
+    """The worst runs, as in the table: naive in S1, the correct strategies in every scenario."""
+    s1 = SCENARIOS["S1"]
+    naive = cell(result, s1.id, "naive")
+    said = f"was {NOT_MEASURED}"
+    if naive.complete:
+        said = f"oversold {naive.worst('oversold')} units in its worst run"
+    cells = [
+        cell(result, scenario.id, strategy)
+        for scenario in SCENARIOS.values()
+        for strategy in scenario.strategies
+        if strategy in CORRECT
+    ]
+    most = max((run["oversold"] for found in cells for run in found.runs), default=0)
+    if most:
+        others = f"oversold up to {most:,}"
+    elif all(found.complete for found in cells):
+        others = "oversold none in any run"
+    else:
+        others = f"were {NOT_MEASURED} completely"
+    return (
+        f"**{s1.buyers:,} buyers at the same moment, {s1.units} units in stock: `naive` {said}, "
+        f"and the {len(CORRECT)} correct strategies {others}.**"
+    )
+
+
 def readme_table(result: dict[str, Any]) -> str:
     rows = []
     for strategy in ALL:
@@ -141,8 +175,8 @@ def readme_table(result: dict[str, Any]) -> str:
         verdict = "yes" if all(c.correct for c in mine) else NOT_MEASURED
         if any(c.complete and not c.correct for c in mine):
             verdict = "**no**"
-        s1, s2, s3 = cells["S1"], cells["S2"], cells["S3"]
-        in_s2, in_s3 = (strategy in SCENARIOS[id_].strategies for id_ in ("S2", "S3"))
+        s1, s3 = cells["S1"], cells["S3"]
+        in_s3 = strategy in SCENARIOS["S3"].strategies
         rows.append(
             [
                 f"`{strategy}`",
@@ -151,33 +185,29 @@ def readme_table(result: dict[str, Any]) -> str:
                 s3.worst("oversold") if in_s3 else "-",
                 s1.rate(),
                 s3.rate() if in_s3 else "-",
-                s2.rate() if in_s2 else "-",
-                s2.latency("p95") if in_s2 else "-",
             ]
         )
     head = [
         "Strategy",
         "Always correct?",
-        "Units oversold, [1 container](docs/benchmarks.md#s1)",
-        "Units oversold, [3 containers](docs/benchmarks.md#s3)",
-        "Burst, 1 container: answers/s",
-        "Burst, 3 containers: answers/s",
-        "[Journey](docs/benchmarks.md#s2): purchases/s",
-        "Journey: p95 of a reserve",
+        "Oversold, [1 container](docs/benchmarks.md#s1)",
+        "Oversold, [3 containers](docs/benchmarks.md#s3)",
+        "Answers/s, 1 container",
+        "Answers/s, 3 containers",
     ]
     machine = result["machine"]
     note = (
-        f"Burst: 2,000 buyers at the same moment for 100 units. Journey: {_users(result)} buyers "
-        "reserve, check out and pay without a pause.\n"
+        'All columns are from this burst; "always correct" counts every test in '
+        "[docs/benchmarks.md](docs/benchmarks.md).\n"
         f"Speeds are the median of {result['rounds']} runs; for correctness the worst run counts. "
         "⚠ = the fastest run was more than 1.5 times as fast as the slowest. - = not tested.\n"
         f"Client, API, Postgres and Redis shared one laptop ({machine['cpu']}, "
         f"{machine['threads']} threads, {machine['memory_mb'] / 1024:.1f} GB for all of them). "
         "Compare the strategies with each other, not with other systems.\n"
         f"Source: [`{result['file']}`](benchmark/results/{result['file']}), commit "
-        f"`{result['commit'][:7]}`. All runs: [docs/benchmarks.md](docs/benchmarks.md)."
+        f"`{result['commit'][:7]}`."
     )
-    return f"{table(head, rows)}\n\n{note}"
+    return f"{headline(result)}\n\n{table(head, rows)}\n\n{note}"
 
 
 def _users(result: dict[str, Any]) -> str:
