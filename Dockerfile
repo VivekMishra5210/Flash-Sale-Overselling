@@ -36,7 +36,7 @@ USER app
 EXPOSE 8000
 
 # --workers 1 always: in-process state (e.g. the local_lock strategy) depends on it, and scaling
-# is done with container replicas (CLAUDE.md D11).
+# is done with container replicas (docs/decisions, D11).
 # On SIGTERM: for 3 s it goes on answering but closes each connection afterwards, so that nginx moves
 # away; then it finishes what is running (5 s). Together less than Docker's 10 s before SIGKILL.
 # Idle connections stay open longer than nginx's 60 s, so a request never meets one being closed.

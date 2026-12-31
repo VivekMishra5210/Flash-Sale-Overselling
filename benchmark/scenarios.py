@@ -1,4 +1,4 @@
-"""S1 to S4 (docs/plan.md, 12.2): what one run does and what it reports."""
+"""S1 to S4: what one run does and what it reports."""
 
 import asyncio
 import json

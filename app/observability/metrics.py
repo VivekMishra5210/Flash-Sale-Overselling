@@ -99,7 +99,7 @@ LOOP_SECONDS = Histogram(
 LOOP_FAILURES = Counter("flashguard_worker_failures", "Rounds that ended with an error", ["loop"])
 
 # The normal clocks of Python can be slowed down to correct the time of day; in WSL by up to 10%
-# (docs/phases/phase-9.md). This one is not.
+# (docs/experiments.md). This one is not.
 _CLOCK = getattr(time, "CLOCK_MONOTONIC_RAW", time.CLOCK_MONOTONIC)
 
 

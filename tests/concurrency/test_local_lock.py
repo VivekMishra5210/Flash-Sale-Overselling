@@ -43,7 +43,7 @@ async def test_unknown_sales_leave_no_locks_behind(sessionmaker: Sessions) -> No
 
 async def test_two_processes_oversell(sessionmaker: Sessions, make_sale: SaleFactory) -> None:
     """Evidence, not a failure. Two instances have separate locks, like two API replicas (the real
-    multi-replica run is Phase 8)."""
+    run with three containers is in benchmark/scale.py)."""
     sale_id = await make_sale(units=1)
     replicas = [LocalLockStrategy(race_delay_ms=300), LocalLockStrategy(race_delay_ms=300)]
     outcomes = await asyncio.gather(

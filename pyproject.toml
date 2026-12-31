@@ -34,8 +34,8 @@ package = false
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-# *.md: ruff would otherwise reformat Python snippets inside docs (e.g. docs/plan.md).
-extend-exclude = ["graphify-out", "*.md"]
+# *.md: ruff would otherwise reformat Python snippets inside docs.
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = [
@@ -57,7 +57,7 @@ files = ["app", "benchmark", "migrations", "mock_payment", "scripts", "tests", "
 plugins = ["pydantic.mypy"]
 warn_unused_configs = true
 
-# Strict on application code (plan §14).
+# Strict on application code (app and workers).
 [[tool.mypy.overrides]]
 module = ["app.*", "workers.*"]
 strict = true

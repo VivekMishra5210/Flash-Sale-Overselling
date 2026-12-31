@@ -2,7 +2,8 @@
 
     uvicorn app.main:create_app --factory --workers 1
 
-(always one worker per container; scale with container replicas, see CLAUDE.md D11).
+(always one worker per container; scale with container replicas, see D11 in
+docs/decisions).
 """
 
 from collections.abc import AsyncIterator
