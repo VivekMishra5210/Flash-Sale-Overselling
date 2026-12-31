@@ -68,7 +68,7 @@ documentation ([Read Committed](https://www.postgresql.org/docs/16/transaction-i
 - **A unique constraint on `reservations`.** Prevents the second hold, but cannot replay a rejection or detect a reused key.
 
 ## Consequences
-- Every reserve, including a rejected one, now writes and commits. The measured cost is in `docs/phases/phase-4.md`.
+- Every reserve, including a rejected one, now writes and commits. In bursts of 2,000 buyers this took 14% to 46% longer, depending on the strategy ([measured](../experiments.md#what-idempotency-costs)).
 - Waiting duplicates each occupy a database connection for as long as the first request runs.
 - A buyer who was told `SOLD_OUT` needs a **new** key to try again after stock returns.
 - Mode 2 has no endpoint yet. Phase 5 must make checkout safe to repeat, because a takeover repeats step 2.

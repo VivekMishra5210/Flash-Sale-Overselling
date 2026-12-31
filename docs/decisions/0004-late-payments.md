@@ -6,7 +6,7 @@ Status: accepted (2026-12-23, Phase 5)
 We do not control when money moves. The provider takes it and tells us afterwards, by webhook: perhaps twice, late, in the wrong
 order, or about an amount we did not ask for. By then the hold may be over and the units sold to someone else. A failed
 payment may not be final either: with some gateways the order stays payable, and `payment.failed` can be followed by `payment.captured` for the
-same payment. We use a mock gateway only (D51), but the design prepares for the worst case.
+same payment. We use a mock gateway only ([D51](README.md#payments)), but the design prepares for the worst case.
 
 ## Decision
 Every captured payment ends in one of two places: on a `PAID` order that has its units, or marked `REFUND_REQUIRED` with a
@@ -70,7 +70,8 @@ Our order id is the provider's `receipt`, so repeating the call returns the same
   Payments without any order are ignored with a 2xx.
 - After a payment with a wrong amount the order can no longer be paid, even while the hold is live.
 - If a webhook never arrives, the reconciler finds the payment by asking the provider (Phase 7, ADR-0006).
-- Refunds are only announced, not made (D4).
+- Refunds are only announced, not made ([D4](README.md#payments)).
+- With 30% failed attempts and 20% doubled webhooks, every captured payment ended on a paid order or was marked for refund ([measured](../experiments.md#the-journey-with-an-unhappy-provider)).
 - `processed_webhooks` grows without limit. Rows older than the provider's retry period could be deleted.
 - `naive` sells units it does not have, and now also takes the money for them. I1, I2 and I5 show it; I4 still passes.
 
