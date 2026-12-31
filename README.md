@@ -78,7 +78,7 @@ flowchart LR
     workers --> redis
 ```
 
-Python 3.12, FastAPI, PostgreSQL 16, Redis 7, nginx, Prometheus, Grafana, Docker Compose. More in [docs/architecture.md](docs/architecture.md).
+Python 3.12, FastAPI, PostgreSQL 16, Redis 7, nginx, Prometheus, Grafana, Docker Compose. More in [docs/architecture.md](docs/architecture.md), all decisions in [docs/decisions](docs/decisions/README.md), older measurements in [docs/experiments.md](docs/experiments.md).
 
 ## What can go wrong, and what happens then
 

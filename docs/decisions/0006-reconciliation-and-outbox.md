@@ -10,7 +10,7 @@ data, a webhook can stay away for good, and nobody published the outbox. Until n
 
 ### 1. Postgres can prove every promise
 A buyer hears `201` only after the answer is committed with their idempotency key, including reservation id, quantity and deadline. So a reservation that both Redis and
-its stream have lost can still be rebuilt. **This is a second reason why the lease stays in Postgres (D50).** A release now also writes its row in Postgres before it answers.
+its stream have lost can still be rebuilt. **This is a second reason why the lease stays in Postgres ([D50](README.md#idempotency)).** A release now also writes its row in Postgres before it answers.
 
 ### 2. Lag is calculated, not guessed
 `stream_persister` saves the id of the last entry it applied, per epoch, in the transaction that applies it (`stream_positions`). A check then:
@@ -77,10 +77,8 @@ Redis's memory limit, events wait in Postgres.
 - **`outbox.id` as stream id**, so that Redis refuses copies. It also refuses an event that commits late with a smaller id.
 
 ## Consequences
-- During a rebuild the sale answers `503`. Measured (2026-12-25, 3 runs each, one laptop, provider not counted): 0.08–0.13 s with 100 reservations, 0.39–0.45 s with 1,000,
-  1.9–2.0 s with 5,000, 7.4–8.0 s with 20,000. Up to 5 s until the reconciler's next round come on top, and up to 10 s if the provider is silent.
-- Every reserve of `redis_lua` reads the sale row once more: **0.55 ms** more per request (median of 500 pairs, old and new code taking turns; 12.38 ms → 12.95 ms). `atomic`,
-  which has no such check, differed by 0.05 ms. In bursts of 400 buyers: 2.45 s → 2.53 s, within the spread of the runs.
+- During a rebuild the sale answers `503`: 0.39–0.45 s with 1,000 reservations ([measured](../experiments.md#what-repair-and-its-safety-cost)). Up to 5 s until the reconciler's next round come on top, and up to 10 s if the provider is silent.
+- Every reserve of `redis_lua` reads the sale row once more, which costs 0.55 ms.
 - The full outbox stream (10,000 events) takes 4.4 MB of Redis's 512 MB.
 - A reconciler that is down leaves a lost sale closed. That is safe, but nobody sells.
 - Reservations that never got an answer are dropped. The buyer's retry is a new attempt and may find the sale sold out.
@@ -90,4 +88,4 @@ Redis's memory limit, events wait in Postgres.
 - Losing Postgres is not covered. That is a matter of backups and replicas.
 
 Tests: `tests/concurrency/test_epoch_fence.py`, `test_drift.py`, `test_reconcile_postgres.py`; `tests/integration/test_rebuild.py`, `test_polling.py`, `test_outbox.py`,
-`test_reconciler_worker.py`; `tests/unit/test_chaos_stack.py`, `test_secrets_in_logs.py`. Scenarios: `make chaos`, results in `docs/phases/phase-7.md`.
+`test_reconciler_worker.py`; `tests/unit/test_chaos_stack.py`, `test_secrets_in_logs.py`. Scenarios: `make chaos`, results in [experiments.md](../experiments.md#chaos-39-runs).

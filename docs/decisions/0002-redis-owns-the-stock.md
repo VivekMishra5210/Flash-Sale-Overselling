@@ -65,38 +65,23 @@ AOF on, `noeviction`, a memory limit; the API and the workers refuse to use a Re
 (decided 2026-12-25). `everysec` can lose about a second. Phase 7 can rebuild a sale, but not undo this: Redis comes back a second older and sells a unit again
 *before* the first check notices. `everysec` stays available as a setting for those who accept that.
 
-### What it costs (measured 2026-12-24)
-2,000 different buyers at once, one API container, `DB_POOL_SIZE` 20, client and all containers on one laptop. Median of 3 runs in rotating order.
-
-| | `atomic` | `redis_lua`, `always` | `redis_lua`, `everysec` |
-|---|---|---|---|
-| 100 units (1,900 buyers are refused) | **7.68 s** | 9.68 s | 9.54 s |
-| 2,000 units (every buyer gets one) | 16.45 s | 12.91 s | **12.85 s** |
-| One reserve script, nothing else running | – | 2.39 ms | 0.46 ms |
+### What it costs
+With 2,000 buyers at once, `redis_lua` was slower than `atomic` for 100 units (9.68 s against 7.68 s) and faster for 2,000 units (12.91 s against 16.45 s) ([measured](../experiments.md#atomic-against-redis_lua)).
 
 - `redis_lua` is slower where most buyers are refused and faster where most succeed. It is not "the fastest strategy" in general.
 - `always` costs about 2 ms per script for one buyer alone, but almost nothing in the bursts: one sync covers all scripts that arrive together, and the
   API's own Python process is the limit in both cases.
-- So `always` costs little here, and there is no measured reason to risk a lost second. Whether that holds with several API containers is for Phase 9.
+- So `always` costs little here, and there is no measured reason to risk a lost second. One and three containers are compared in [benchmarks.md](../benchmarks.md).
 
-### What crashes cost (measured 2026-12-25)
-`make chaos`: 60 units, 150 buyers within 6 s, each fault 3 times. All runs kept every invariant and every promise.
-
-| Fault | Longest time without a sale | Until all stores agreed again | Drift |
-|---|---|---|---|
-| Redis killed, back after 5 s | 7.2–7.4 s | 0.7–1.7 s | None: the AOF had everything |
-| Redis killed **and its data deleted** | 3.5–7.2 s | 1.2–2.1 s | Stock missing, rebuilt every time |
-| `stream_persister` killed for 10 s, up to 219 events waiting | 0.1–0.2 s | 2.0–2.9 s | None: exactly explained as lag |
-
-The last column but one starts when the last buyer had finished and the fault was over. The check of the epoch that makes the rebuild safe costs a
-reserve 0.55 ms (ADR-0006).
+### What crashes cost
+With each fault three times, every invariant and every promise held, also when Redis lost all its data ([measured](../experiments.md#chaos-39-runs)).
 
 ## Alternatives
 - **Hand a hold over to Postgres at checkout.** Payment against expiry becomes a row lock, but Postgres then has to report back to Redis: a second
   direction with its own queue and its own crashes.
 - **The webhook moves the counters itself.** Two writers, so the order between buyers is lost.
 - **One consumer name per worker with `XAUTOCLAIM`.** The usual pattern. It works in parallel, which breaks the order, and has to guess when a worker is dead.
-- **An idempotency key inside the Lua script.** One step instead of two transactions, but the keys would leave Postgres and D2 would be reversed. See
+- **An idempotency key inside the Lua script.** One step instead of two transactions, but the keys would leave Postgres and [D2](README.md#idempotency) would be reversed. See
   the measurements.
 - **A reservation id computed from the key.** Keys may be used again after 24 h and would return an old reservation.
 - **Refilling Redis from the Postgres counters when keys are missing.** They may be behind, and the difference would be sold twice. The rebuild of ADR-0006

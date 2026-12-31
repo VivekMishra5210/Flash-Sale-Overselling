@@ -162,8 +162,9 @@ async def test_a_201_from_before_the_rebuild_cannot_be_saved_after_it(
     repair: Reconcile,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The owner's rule 1. One unit: Lua gives it to `slow`, Redis is wiped and rebuilt, `fast`
-    buys the unit from the new stock, and only then `slow` wants to save the 201."""
+    """The epoch is checked when the answer is saved. One unit: Lua gives it to `slow`, Redis is
+    wiped and rebuilt, `fast` buys the unit from the new stock, and only then `slow` wants to save
+    the 201."""
     sale_id = await shop.sale(units=1)
     reserved, go_on = asyncio.Event(), asyncio.Event()
     real = RedisLuaStrategy.require_open

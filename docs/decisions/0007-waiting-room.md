@@ -1,6 +1,6 @@
 # ADR-0007: Waiting room: signed places, an admitter that creates nothing, answers before checks
 
-Status: accepted (2026-12-25, Phase 8). Changes `docs/plan.md` §8.6.
+Status: accepted (2026-12-25, Phase 8). Changes the original plan.
 
 ## Context
 A sale can bring more buyers in one second than the API serves in a minute. Without a queue the fastest programs win and everybody else gets errors. The queue lives in the Redis that also holds the
@@ -56,7 +56,7 @@ each get a key of their own, derived from it.
 - **The admitter signs and stores tokens** (the original plan). A second copy of the secret, and tokens that die with Redis.
 - **Waiting 5 s after a loss.** Enough for the front of the queue only.
 - **Long polling, WebSockets.** One open request per waiting buyer.
-- **`redis_lua`'s sold-out flag before everything else** (§8.6). A buyer whose `201` got lost would hear "sold out". Polls say it without Postgres instead.
+- **`redis_lua`'s sold-out flag before everything else** (the original plan). A buyer whose `201` got lost would hear "sold out". Polls say it without Postgres instead.
 
 ## Consequences
 - **Known limits: customer ids are not verified, and buyer endpoints have no rate limit.** One person can queue with a thousand made-up ids, and so also get around `per_customer_limit`. Anybody can use
@@ -65,4 +65,4 @@ each get a key of their own, derived from it.
 - When single units come back, one more buyer per round is admitted until the unit is taken, so several may compete for it.
 - After a wipe an admission that had expired can be used for one more turn: the note about it is gone.
 - Whoever ignores the advice is slowed down only by nginx (one poll per second and ticket, ADR-0008). Without nginx by nothing.
-- Measured with 10,000 waiting buyers: `docs/phases/phase-8.md`, M4.
+- With 10,000 waiting buyers there were 312 polls per second during the sale, and 99% were answered within 7.4 ms ([measured](../experiments.md#10000-buyers-in-one-waiting-room)).

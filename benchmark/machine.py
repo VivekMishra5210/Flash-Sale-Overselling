@@ -1,7 +1,7 @@
 """What the computer did during a run: power, sleep, clock, and who used the CPU.
 
 Durations come from CLOCK_MONOTONIC_RAW (`clock`). On the WSL laptop where this was built, the usual
-clocks of Python were up to 9% too slow; docs/phases/phase-9.md, question 5. There, every run is
+clocks of Python were up to 9% too slow; see docs/experiments.md. There, every run is
 also compared with the clock of Windows.
 """
 

@@ -1,4 +1,4 @@
-"""Idempotency keys: the same request with the same key gets the same answer (plan 8.5, ADR-0003).
+"""Idempotency keys: the same request with the same key gets the same answer (ADR-0003).
 
 Two modes:
 - `run_in_transaction`: the key, the state change and the stored answer commit together or not at

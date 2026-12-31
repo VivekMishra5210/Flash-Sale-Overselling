@@ -61,8 +61,8 @@ Three API containers × 21, five workers × 1, the reconciler 2: **70 at most** 
 - **Buyer endpoints have no rate limit** (known limit, see ADR-0007). A sale without a waiting room can slow down other merchants, who share containers and Postgres.
 - nginx's free version notices a broken container only through real requests. A request that meets a frozen one waits 35 s for its `504`.
   In five of six runs these were 1 to 6 requests, **in one run 29**. Most likely the container froze there while it held the stock's row lock: requests piled up everywhere, and `least_conn` had
-  no reason to avoid it. Only a shorter read timeout or active health checks would help.
+  no reason to avoid it. Only a shorter read timeout or active health checks would help ([measured](../experiments.md#a-container-killed-stopped-or-frozen)).
 - A process that dies during a request leaves its idempotency lease behind (`redis_lua` reserve, every checkout). That buyer hears `REQUEST_IN_PROGRESS` for up to 30 s (measured: 28.6–28.9 s). This is
   not new, only measured now (ADR-0003).
-- The second net and the other checks of this phase cost about 0.8–1.0 ms per reserve; bursts of 400 took 12–13% longer (old and new code taking turns).
-- An in-process lock (`local_lock`) is worthless with more than one container. Measured: `docs/phases/phase-8.md`, M1.
+- The second net and the other checks of this phase cost about 0.8–1.0 ms per reserve; bursts of 400 took 12–13% longer (old and new code taking turns, [measured](../experiments.md#what-merchants-and-the-waiting-room-cost)).
+- An in-process lock (`local_lock`) is worthless with more than one container. It oversold in 10 of 10 bursts ([measured](../experiments.md#local_lock-on-three-containers)).

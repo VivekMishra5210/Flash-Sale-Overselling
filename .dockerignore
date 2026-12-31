@@ -1,12 +1,15 @@
+# Everything stays out of the images except what the Dockerfiles copy.
+*
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!migrations
+!app
+!workers
+!mock_payment
+
+# Never, whatever is added above.
 .git
-.github
-.venv
-.env
+**/.env
+**/.env.*
 **/__pycache__
-.mypy_cache
-.pytest_cache
-.ruff_cache
-docs
-tests
-graphify-out
-.claude

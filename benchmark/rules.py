@@ -10,10 +10,10 @@ Changing a rule makes older results incomparable: raise VERSION, and measure eve
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-# 2 (approved by the owner on 2026-12-27, before the final measurement): the Docker engine no longer
+# 2 (decided on 2026-12-27, before the final measurement): the Docker engine no longer
 # counts as "other programs". It passes on every request, so its work belongs to the run, and
 # version 1 would have rejected a strategy for being fast. It is recorded separately in every run
-# (`other_cores.docker`). The limit itself is unchanged. See docs/phases/phase-9.md, question 4.
+# (`other_cores.docker`). The limit itself is unchanged. See docs/experiments.md.
 VERSION = 2
 
 LONGEST_PULSE_GAP_S = 1.0

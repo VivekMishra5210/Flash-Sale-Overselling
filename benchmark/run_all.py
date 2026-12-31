@@ -206,7 +206,7 @@ class Bench:
         raise RuntimeError(f"no valid run with {users} users")
 
     async def find_users(self, strategies: tuple[str, ...]) -> None:
-        """The most users with whom every strategy still answers quickly (docs/plan.md, 12.2)."""
+        """The most users with whom every strategy still answers quickly."""
         search = self.record.content["users"]
         short = replace(S2, ramp_s=12, measured_s=USERS_TRIAL_S)
         for strategy in (name for name in S2.strategies if name in strategies):

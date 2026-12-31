@@ -5,7 +5,7 @@ the newest complete result of benchmark/run_all.py.
     uv run python -m benchmark.report --check    # change nothing; fail if they are not up to date
 
 Nobody edits these numbers by hand: --check runs in CI. No other text of this repository contains
-benchmark numbers of Phase 9; it links here instead.
+numbers of the current benchmark; it links here instead.
 """
 
 import argparse

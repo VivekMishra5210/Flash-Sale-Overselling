@@ -1,4 +1,4 @@
-"""The invariant checks (plan §5). The only implementation: the admin endpoint, the
+"""The invariant checks (docs/architecture.md). The only implementation: the admin endpoint, the
 `benchmark/invariant.py` CLI, the burst and the tests all use it.
 
 With `redis_lua`, Postgres shows an earlier moment until the event stream is empty. Checks that
